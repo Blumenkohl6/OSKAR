@@ -1,0 +1,208 @@
+import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+/// Verfügbarkeit des Apple-Intelligence-Modells auf diesem Gerät (ohne Verfügbarkeits-Gating im Aufrufer).
+enum LocalModel {
+    struct Status { let available: Bool; let reason: String }
+
+    static var status: Status {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return Status(available: true, reason: "Apple Intelligence bereit (auf dem Gerät)")
+            case .unavailable(.deviceNotEligible):
+                return Status(available: false, reason: "Dieses Gerät unterstützt Apple Intelligence nicht (ab iPhone 15 Pro, iPad/Mac mit M-Chip).")
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return Status(available: false, reason: "Apple Intelligence ist ausgeschaltet – in den Einstellungen unter „Apple Intelligence & Siri“ aktivieren.")
+            case .unavailable(.modelNotReady):
+                return Status(available: false, reason: "Das Apple-Intelligence-Modell wird noch geladen. Bitte später erneut versuchen.")
+            case .unavailable:
+                return Status(available: false, reason: "Apple Intelligence ist nicht verfügbar.")
+            }
+        }
+        #endif
+        return Status(available: false, reason: "Lokales Modell braucht iOS 26 / macOS 26 mit Apple Intelligence.")
+    }
+}
+
+#if canImport(FoundationModels)
+
+/// OSKAR mit Apples On-Device-Modell (Foundation Models, ~3 Mrd. Parameter).
+/// Läuft komplett offline und kostenlos. Grenzen: kleines Kontextfenster (~4k Tokens),
+/// keine Bilder (also keine Mac-Bildschirmsteuerung) und schwächeres Planen als Claude.
+@available(iOS 26.0, macOS 26.0, *)
+@MainActor
+final class LocalAgent {
+    static var onStatus: ((String) -> Void)?
+    private var session: LanguageModelSession?
+
+    private static var instructions: String {
+        let name = Prefs.userName.isEmpty ? "" : " Der Nutzer heißt \(Prefs.userName)."
+        return """
+        Du bist OSKAR, ein persönlicher Assistent für Termine, Aufgaben, Wetter und Musik.\(name)
+        Deine Antworten werden vorgelesen: kurz, natürlich, gesprochen, ohne Markdown, Listen oder Emojis.
+        Antworte in der Sprache des Nutzers. Nutze deine Werkzeuge, statt zu raten. \
+        Datumsangaben für Werkzeuge im Format yyyy-MM-dd'T'HH:mm in lokaler Zeit.
+        """
+    }
+
+    private func makeSession() -> LanguageModelSession {
+        let tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(),
+                                 WeatherTool(), TravelTool(), MusicTool()]
+        let s = LanguageModelSession(tools: tools, instructions: Self.instructions)
+        s.prewarm()
+        return s
+    }
+
+    func prewarm() { if session == nil { session = makeSession() } }
+    func reset() { session = nil }
+
+    func ask(_ text: String) async throws -> String {
+        let prompt = "[Jetzt: \(Self.now())]\n\(text)"
+        let s = session ?? makeSession()
+        session = s
+        do {
+            return try await s.respond(to: prompt).content
+        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            // Kontext voll → frische Sitzung, Anfrage einmal wiederholen.
+            let fresh = makeSession()
+            session = fresh
+            return try await fresh.respond(to: prompt).content
+        }
+    }
+
+    static func now() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: Prefs.language)
+        f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
+        return f.string(from: Date())
+    }
+
+    // MARK: - Briefing
+
+    @Generable
+    struct LocalBriefing {
+        @Guide(description: "Das gesprochene Morgenbriefing, höchstens 90 Wörter")
+        var briefing: String
+        @Guide(description: "Spotify-Suchbegriff für den Weck-Song: Titel und Künstler")
+        var songQuery: String
+        @Guide(description: "Ein kurzer Satz, warum dieser Song heute passt")
+        var songReason: String
+    }
+
+    static func briefing(system: String, facts: String) async throws -> Briefing {
+        let s = LanguageModelSession(instructions: system)
+        let r = try await s.respond(to: facts, generating: LocalBriefing.self)
+        let b = r.content
+        return Briefing(briefing: b.briefing, language: Prefs.language.hasPrefix("en") ? "en" : "de",
+                        song_query: b.songQuery, song_reason: b.songReason)
+    }
+}
+
+// MARK: - Werkzeuge (dünne Hüllen um ToolBox, damit Claude und lokales Modell dieselbe Logik nutzen)
+
+@available(iOS 26.0, macOS 26.0, *)
+private func runTool(_ name: String, _ input: JSON) async -> String {
+    await MainActor.run { LocalAgent.onStatus?(ToolBox.statusText(for: name)) }
+    let out = await ToolBox.run(name, input: input)
+    let text = out.content.string ?? out.content.prettyString
+    // Kleines Kontextfenster: Ergebnisse knapp halten.
+    let clipped = text.count > 1500 ? String(text.prefix(1500)) + " …" : text
+    return out.isError ? "Fehler: \(clipped)" : clipped
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct CalendarTool: Tool {
+    let name = "get_calendar_events"
+    let description = "Liest Termine des Nutzers in einem Zeitraum."
+    @Generable struct Arguments {
+        @Guide(description: "Beginn, yyyy-MM-dd'T'HH:mm") var from: String
+        @Guide(description: "Ende, yyyy-MM-dd'T'HH:mm") var to: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["from": .string(a.from), "to": .string(a.to)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct CreateEventTool: Tool {
+    let name = "create_calendar_event"
+    let description = "Legt einen Termin im Kalender an."
+    @Generable struct Arguments {
+        @Guide(description: "Titel") var title: String
+        @Guide(description: "Beginn, yyyy-MM-dd'T'HH:mm") var start: String
+        @Guide(description: "Ende, yyyy-MM-dd'T'HH:mm") var end: String
+        @Guide(description: "Ort, leer wenn unbekannt") var location: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["title": .string(a.title), "start": .string(a.start), "end": .string(a.end)]
+        if !a.location.isEmpty { input["location"] = .string(a.location) }
+        return await runTool(name, .object(input))
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct RemindersTool: Tool {
+    let name = "get_reminders"
+    let description = "Liest offene Erinnerungen und Aufgaben."
+    @Generable struct Arguments {
+        @Guide(description: "Nur fällig bis zu diesem Zeitpunkt (yyyy-MM-dd'T'HH:mm), leer für alle") var dueBefore: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, a.dueBefore.isEmpty ? [:] : ["due_before": .string(a.dueBefore)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct CreateReminderTool: Tool {
+    let name = "create_reminder"
+    let description = "Erstellt eine Erinnerung, optional mit Fälligkeit."
+    @Generable struct Arguments {
+        @Guide(description: "Text der Erinnerung") var title: String
+        @Guide(description: "Fälligkeit yyyy-MM-dd'T'HH:mm, leer wenn keine") var due: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["title": .string(a.title)]
+        if !a.due.isEmpty { input["due"] = .string(a.due) }
+        return await runTool(name, .object(input))
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct WeatherTool: Tool {
+    let name = "get_weather"
+    let description = "Aktuelles Wetter und Vorhersage für heute am Standort des Nutzers."
+    @Generable struct Arguments {
+        @Guide(description: "Immer 'heute'") var day: String
+    }
+    func call(arguments a: Arguments) async throws -> String { await runTool(name, [:]) }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct TravelTool: Tool {
+    let name = "get_travel_time"
+    let description = "Autofahrzeit in Minuten vom Standort zu einer Adresse."
+    @Generable struct Arguments {
+        @Guide(description: "Zieladresse oder Ortsname") var destination: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["destination": .string(a.destination)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct MusicTool: Tool {
+    let name = "play_music"
+    let description = "Spielt einen Song, Künstler oder eine Playlist in Spotify."
+    @Generable struct Arguments {
+        @Guide(description: "Suchbegriff, z. B. Titel und Künstler") var query: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["query": .string(a.query)])
+    }
+}
+
+#endif
