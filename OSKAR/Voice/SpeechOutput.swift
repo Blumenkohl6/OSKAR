@@ -58,7 +58,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             await speakThorsten(text)
             return
         }
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(text, german: lang.hasPrefix("de")))
         utterance.voice = Self.bestVoice(for: lang)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02
         utterance.pitchMultiplier = 0.95
@@ -113,7 +113,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         if !spokeAnything {
             // Modell fehlt oder lieferte nichts → Apple-Stimme als Rückfall
             thorstenActive = false
-            let u = AVSpeechUtterance(string: text)
+            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(text))
             u.voice = Self.appleVoice(for: "de-DE")
             u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02
             await withCheckedContinuation { cont in

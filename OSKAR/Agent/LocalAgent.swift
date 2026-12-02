@@ -38,14 +38,21 @@ enum LocalModel {
 final class LocalAgent {
     static var onStatus: ((String) -> Void)?
     private var session: LanguageModelSession?
+    private var sessionPersona = -1
 
     private static var instructions: String {
         let name = Prefs.userName.isEmpty ? "" : " Der Nutzer heißt \(Prefs.userName)."
         return """
         Du bist OSKAR, ein persönlicher Assistent für Termine, Aufgaben, Wetter und Musik.\(name)
-        Deine Antworten werden vorgelesen: kurz, natürlich, gesprochen, ohne Markdown, Listen oder Emojis.
+        Deine Antworten werden vorgelesen: natürlich gesprochen, ohne Markdown, Listen, Emojis oder Abkürzungen; \
+        Daten und Uhrzeiten so, wie man sie sagt.
         Antworte in der Sprache des Nutzers. Nutze deine Werkzeuge, statt zu raten. \
+        Erfinde nie Termine, Erinnerungen, Wetter oder Fakten – nur was Werkzeuge liefern oder der Nutzer sagt. \
+        Für aktuelle Infos aus dem Internet oder Aufgaben auf Webseiten nutze das Werkzeug browser \
+        (Cookie-Banner: immer ablehnen bzw. nur notwendige). \
+        Sag nicht vorschnell, dass etwas nicht geht – such mit deinen Werkzeugen eine Lösung. \
         Datumsangaben für Werkzeuge im Format yyyy-MM-dd'T'HH:mm in lokaler Zeit.
+        \(Prefs.personaPrompt(limit: 1200))
         \(Emotion.silentHint)
         \(Emotion.promptHint)
         """
@@ -53,8 +60,9 @@ final class LocalAgent {
 
     private func makeSession() -> LanguageModelSession {
         let tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(),
-                                 WeatherTool(), TravelTool(), MusicTool(), MusicControlTool()]
+                                 WeatherTool(), TravelTool(), MusicTool(), MusicControlTool(), RememberTool(), ForgetTool(), AlarmTool(), BrowserTool()]
         let s = LanguageModelSession(tools: tools, instructions: Self.instructions)
+        sessionPersona = Prefs.personaVersion
         s.prewarm()
         return s
     }
@@ -64,6 +72,8 @@ final class LocalAgent {
 
     func ask(_ text: String) async throws -> String {
         let prompt = "[Jetzt: \(Self.now()); \(DayContext.line())]\n\(text)"
+        // Persönlichkeit oder Kontext geändert → Sitzung mit neuen Anweisungen aufsetzen
+        if sessionPersona != Prefs.personaVersion { session = nil }
         let s = session ?? makeSession()
         session = s
         do {
@@ -97,7 +107,8 @@ final class LocalAgent {
 
     static func briefing(system: String, facts: String) async throws -> Briefing {
         let s = LanguageModelSession(instructions: system)
-        let r = try await s.respond(to: facts, generating: LocalBriefing.self)
+        // Niedrige Temperatur: am Faktenmaterial bleiben statt auszuschmücken
+        let r = try await s.respond(to: facts, generating: LocalBriefing.self, options: GenerationOptions(temperature: 0.2))
         let b = r.content
         return Briefing(briefing: b.briefing, language: Prefs.language.hasPrefix("en") ? "en" : "de",
                         song_query: b.songQuery, song_reason: b.songReason)
@@ -112,7 +123,8 @@ private func runTool(_ name: String, _ input: JSON) async -> String {
     let out = await ToolBox.run(name, input: input)
     let text = out.content.string ?? out.content.prettyString
     // Kleines Kontextfenster: Ergebnisse knapp halten.
-    let clipped = text.count > 1500 ? String(text.prefix(1500)) + " …" : text
+    let limit = name == "browser" ? 3000 : 1500 // Webseiten brauchen etwas mehr Platz
+    let clipped = text.count > limit ? String(text.prefix(limit)) + " …" : text
     return out.isError ? "Fehler: \(clipped)" : clipped
 }
 
@@ -205,6 +217,73 @@ struct MusicControlTool: Tool {
     }
     func call(arguments a: Arguments) async throws -> String {
         await runTool(name, ["action": .string(a.action), "volume": .int(a.volume)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct RememberTool: Tool {
+    let name = "remember_fact"
+    let description = "Merkt sich dauerhaft etwas über den Nutzer (Menschen, Arbeit, Vorlieben, Gewohnheiten). Nicht für einmalige Termine."
+    @Generable struct Arguments {
+        @Guide(description: "Kurzer Satz aus Sicht des Nutzers, z. B. 'Ich bin Vegetarier'") var text: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["text": .string(a.text)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct BrowserTool: Tool {
+    let name = "browser"
+    let description = "Eigener Webbrowser: im Internet suchen, Seiten öffnen, lesen, Elemente anklicken, Felder ausfüllen."
+    @Generable struct Arguments {
+        @Guide(description: "Aktion", .anyOf(["search", "open", "read", "click", "type", "back", "show"])) var action: String
+        @Guide(description: "Bei search: Suchbegriff; bei open: Adresse; sonst leer") var value: String
+        @Guide(description: "Bei click/type: Element-Nummer aus der Seitenbeschreibung, sonst leer") var target: String
+        @Guide(description: "Bei type: einzutragender Text, sonst leer") var text: String
+        @Guide(description: "Bei type: danach abschicken") var submit: Bool
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["action": .string(a.action), "submit": .bool(a.submit)]
+        if !a.value.isEmpty { input[a.action == "open" ? "url" : "query"] = .string(a.value) }
+        if !a.target.isEmpty { input["target"] = .string(a.target) }
+        if !a.text.isEmpty { input["text"] = .string(a.text) }
+        return await runTool(name, .object(input))
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct AlarmTool: Tool {
+    let name = "manage_alarms"
+    let description = "Wecker auflisten, stellen, ändern, ein-/ausschalten, löschen, SafeWake an/aus, Nachwecker stoppen."
+    @Generable struct Arguments {
+        @Guide(description: "Aktion", .anyOf(["list", "set", "change", "enable", "disable", "delete", "safewake_on", "safewake_off", "stop_followups"])) var action: String
+        @Guide(description: "Uhrzeit HH:mm, leer wenn unbekannt") var time: String
+        @Guide(description: "Nur wenn der Nutzer ausdrücklich eine Wiederholung nennt: täglich, werktags, wochenende oder Tage wie 'mo,fr'. Sonst leer.") var repeatRule: String
+        @Guide(description: "Bei einmalig: heute, morgen oder yyyy-MM-dd, sonst leer") var date: String
+        @Guide(description: "Nur bei change: neue Uhrzeit HH:mm, sonst leer") var newTime: String
+        @Guide(description: "Bezeichnung/Beschreibung des Weckers (bei set oder change), '-' zum Entfernen, sonst leer") var label: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["action": .string(a.action)]
+        if !a.time.isEmpty { input["time"] = .string(a.time) }
+        if !a.repeatRule.isEmpty { input["repeat"] = .string(a.repeatRule) }
+        if !a.date.isEmpty { input["date"] = .string(a.date) }
+        if !a.newTime.isEmpty { input["new_time"] = .string(a.newTime) }
+        if !a.label.isEmpty { input["label"] = .string(a.label) }
+        return await runTool(name, .object(input))
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct ForgetTool: Tool {
+    let name = "forget_fact"
+    let description = "Löscht eine gemerkte Notiz über den Nutzer."
+    @Generable struct Arguments {
+        @Guide(description: "Worum es ging, z. B. 'Vegetarier'") var text: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["text": .string(a.text)])
     }
 }
 

@@ -17,7 +17,7 @@ final class SwarmSignal: @unchecked Sendable {
     func pulse(_ amount: Float = 0.6) { level = max(level, amount) }
 
     /// Stimmung des gerade laufenden Songs (nil = keine Musik). Der Schwarm bewegt sich im Ruhemodus passend dazu.
-    var musicMood: MusicMood?
+    var musicMood: MoodMix?
 
     private var emotion: Emotion = .neutral
     private var emotionUntil = Date.distantPast
@@ -130,7 +130,7 @@ final class SwarmEngine {
     var level: Float { smoothedLevel }
     func weight(_ m: SwarmMode) -> Float { weights[m] ?? 0 }
 
-    func step(dt rawDt: Double, mode: SwarmMode, level: Float, emotion: Emotion = .neutral, music: MusicMood? = nil) {
+    func step(dt rawDt: Double, mode: SwarmMode, level: Float, emotion: Emotion = .neutral, music: MoodMix? = nil) {
         let dt = Float(min(rawDt, 1.0 / 20.0))
         time += Double(dt)
 
