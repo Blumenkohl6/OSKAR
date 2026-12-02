@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>OSKAR liest und erstellt Termine, damit er dich briefen und deinen Tag organisieren kann.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>OSKAR liest und erstellt Erinnerungen für dein Morgen-Briefing und deine Aufgaben.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>OSKAR nutzt deinen Standort für Wetter und Wegzeiten zu Terminen.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OSKAR hört zu, wenn du ihn per Sprache steuerst.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>OSKAR wandelt deine Sprache in Text um, um deine Anweisungen zu verstehen.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>SafeWake weckt dich mit einem persönlichen Briefing und passender Musik.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>OSKAR steuert auf deinen Wunsch hin andere Apps auf dem Mac.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>spotify</string>
+	</array>
+</dict>
+</plist>

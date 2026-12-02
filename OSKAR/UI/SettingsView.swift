@@ -1,0 +1,147 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
+    @State private var apiKey = Keychain.get("anthropicKey")
+    @State private var spotifyId = Keychain.get("spotifyClientId")
+    @State private var spotifySecret = Keychain.get("spotifyClientSecret")
+    @State private var name = Prefs.userName
+    @State private var language = Prefs.language
+    @State private var modelID = Prefs.model
+    @State private var computerControl = Prefs.computerControl
+    @State private var engine = Prefs.engine
+    @State private var kitURL = Prefs.kitBaseURL
+    @State private var kitKey = Keychain.get("kitToolboxKey")
+    @State private var kitModel = Prefs.kitModel
+    @State private var kitTools = Prefs.kitToolsEnabled
+    @State private var kitModels: [String] = []
+    @State private var kitMessage = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Modell", selection: $engine) {
+                        ForEach(AIEngine.allCases) { Text($0.label).tag($0) }
+                    }
+                    let local = LocalModel.status
+                    Label(local.reason, systemImage: local.available ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(local.available ? .green : .orange)
+                } header: { Text("Gehirn") } footer: {
+                    Text("Automatisch: zuerst Apple Intelligence auf dem Gerät (offline, kostenlos), dann KIT KI-Toolbox, dann Claude. Fällt eins aus, übernimmt das nächste.")
+                }
+
+                Section {
+                    TextField("Basis-URL", text: $kitURL)
+                        .autocorrectionDisabled()
+                    SecureField("API-Key", text: $kitKey)
+                    HStack {
+                        TextField("Modell-ID, z. B. GPT-OSS:120b", text: $kitModel)
+                            .autocorrectionDisabled()
+                        Button("Laden") { loadKitModels() }
+                    }
+                    if !kitModels.isEmpty {
+                        Picker("Verfügbare Modelle", selection: $kitModel) {
+                            ForEach(kitModels, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    Toggle("Werkzeuge nutzen (Function Calling)", isOn: $kitTools)
+                    if !kitMessage.isEmpty { Text(kitMessage).font(.footnote).foregroundStyle(.secondary) }
+                } header: { Text("KIT KI-Toolbox") } footer: {
+                    Text("Nur im KIT-Netz oder per VPN erreichbar. Key: ki-toolbox.scc.kit.edu → Einstellungen → Konto → „Create API Key“. Werkzeuge abschalten, falls das gewählte Modell kein Function Calling kann.")
+                }
+
+                Section {
+                    SecureField("sk-ant-…", text: $apiKey)
+                    Picker("Modell", selection: $modelID) {
+                        Text("Claude Opus 5.5 (empfohlen)").tag("claude-opus-5-5")
+                        Text("Claude Sonnet 5.5 (schneller)").tag("claude-sonnet-5-5")
+                        Text("Claude Haiku 5.5 (am schnellsten)").tag("claude-haiku-5-5")
+                    }
+                } header: { Text("Claude") } footer: {
+                    Text("API-Key von platform.claude.com. Wird nur in der Keychain gespeichert.")
+                }
+
+                Section("Persönlich") {
+                    TextField("Dein Name", text: $name)
+                    Picker("Sprache", selection: $language) {
+                        Text("Deutsch").tag("de-DE")
+                        Text("English").tag("en-US")
+                    }
+                }
+
+                Section {
+                    Text(SpeechOutput.voiceSummary())
+                        .font(.footnote.monospaced())
+                    Button("Stimme testen") {
+                        Task { await SpeechOutput.shared.speak(language.hasPrefix("en")
+                            ? "Hi, I'm OSKAR. Ready when you are."
+                            : "Hallo, ich bin OSKAR. Bereit, wenn du es bist.") }
+                    }
+                } header: { Text("Stimme") } footer: {
+                    Text("Für die natürlichste Stimme eine Premium-Stimme laden: Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen.")
+                }
+
+                Section {
+                    TextField("Client-ID", text: $spotifyId)
+                    SecureField("Client-Secret", text: $spotifySecret)
+                } header: { Text("Spotify") } footer: {
+                    Text("Optional. Mit einer App von developer.spotify.com findet OSKAR exakte Tracks und startet sie direkt.")
+                }
+
+                #if os(macOS)
+                Section {
+                    Toggle("OSKAR darf den Mac bedienen", isOn: $computerControl)
+                    Button("Berechtigungen anfragen") { MacControl.requestPermissions() }
+                } header: { Text("Computersteuerung") } footer: {
+                    Text("Erlaubt Screenshots, Mausklicks, Tastatureingaben und AppleScript. Benötigt „Bildschirmaufnahme“ und „Bedienungshilfen“.")
+                }
+                #endif
+
+                Section {
+                    Button("Neues Gespräch", role: .destructive) { model.newConversation() }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Einstellungen")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { save(); dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 560)
+        #endif
+    }
+
+    private func save() {
+        Keychain.set("anthropicKey", apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        Keychain.set("spotifyClientId", spotifyId.trimmingCharacters(in: .whitespacesAndNewlines))
+        Keychain.set("spotifyClientSecret", spotifySecret.trimmingCharacters(in: .whitespacesAndNewlines))
+        Prefs.userName = name
+        Prefs.language = language
+        Prefs.model = modelID
+        Prefs.computerControl = computerControl
+        Prefs.engine = engine
+        Prefs.kitBaseURL = kitURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Keychain.set("kitToolboxKey", kitKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        Prefs.kitModel = kitModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        Prefs.kitToolsEnabled = kitTools
+    }
+
+    private func loadKitModels() {
+        kitMessage = "Lade Modelle …"
+        Task {
+            do {
+                kitModels = try await KitToolboxAgent.availableModels(baseURL: kitURL, key: kitKey)
+                kitMessage = kitModels.isEmpty ? "Keine Modelle gefunden." : "\(kitModels.count) Modelle gefunden."
+                if kitModel.isEmpty, let first = kitModels.first { kitModel = first }
+            } catch {
+                kitMessage = "Nicht erreichbar – KIT-Netz oder VPN aktiv?"
+            }
+        }
+    }
+}
