@@ -75,6 +75,11 @@ enum Prefs {
         set { d.set(newValue, forKey: "computerControl") }
     }
     /// Schwarm bewegt sich passend zur Stimmung des laufenden Songs.
+    /// Vom Nutzer gewählte Stimme (Identifier), leer = automatisch die beste.
+    static var voiceID: String {
+        get { d.string(forKey: "voiceID") ?? "" }
+        set { d.set(newValue, forKey: "voiceID") }
+    }
     static var musicVisualizer: Bool {
         get { d.object(forKey: "musicVisualizer") as? Bool ?? true }
         set { d.set(newValue, forKey: "musicVisualizer") }
