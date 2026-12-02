@@ -17,7 +17,10 @@ enum BriefingService {
         let location = await LocationService.shared.current()
 
         async let eventsTask = (try? CalendarService.shared.events(from: now, to: endOfDay)) ?? []
-        async let remindersTask = (try? CalendarService.shared.openReminders(dueBefore: endOfDay)) ?? []
+        // Nur Erinnerungen, die für heute geplant sind – keine überfälligen von früheren Tagen, keine ohne Datum
+        let startOfDay = cal.startOfDay(for: now)
+        async let remindersTask = ((try? CalendarService.shared.openReminders(dueBefore: endOfDay, dueFrom: startOfDay)) ?? [])
+            .filter { $0.due.map { cal.isDate($0, inSameDayAs: now) } ?? false }
         async let weatherTask: WeatherReport? = {
             guard let location else { return nil }
             return try? await WeatherService.report(for: location)
@@ -35,7 +38,10 @@ enum BriefingService {
         let f = DateFormatter()
         f.locale = Locale(identifier: "de_DE")
         f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
-        var facts = ["Jetzt: \(f.string(from: now))"]
+        var facts = ["Jetzt: \(f.string(from: now))", "Jahreszeit: \(DayContext.season(now))"]
+        let occasions = DayContext.occasions(now)
+        facts.append(occasions.isEmpty ? "Besonderer Anlass heute: keiner" : "Besonderer Anlass heute: " + occasions.joined(separator: ", "))
+        if let mood = DayContext.weekdayMood(now) { facts.append("Wochentag: \(mood)") }
         if !Prefs.userName.isEmpty { facts.append("Name: \(Prefs.userName)") }
         if let first = events.first {
             let mins = Int(first.start.timeIntervalSince(now) / 60)
@@ -63,9 +69,19 @@ enum BriefingService {
         Reihenfolge: kurzer Gruß, erster Termin und wie viel Zeit bis dahin (inkl. Losfahrzeit, falls bekannt), \
         Wetter mit konkreter Kleidungsempfehlung, wichtige Erinnerungen, ein kurzer motivierender Abschluss.
         Sprache: \(Prefs.language.hasPrefix("en") ? "Englisch" : "Deutsch").
-        Wähle außerdem einen Song zum Aufwachen, der zum Tag passt: Jahreszeit, Feiertage und besondere Tage \
-        (z. B. im Dezember Weihnachtssongs, Freitag etwas Feierliches, Regen etwas Gemütliches), Wetter und Tagesprogramm. \
-        Gib song_query als präzisen Spotify-Suchbegriff "Titel Künstler" an.
+        Ist heute ein besonderer Anlass, erwähne ihn kurz im Briefing.
+        Im Briefing-Text darfst du Emotions-Tags setzen (zählen nicht als Wörter). \(Emotion.promptHint)
+
+        Wähle außerdem einen real existierenden, bekannten Song zum Aufwachen. Rangfolge:
+        1. Besonderer Anlass heute hat Vorrang: Adventszeit, Nikolaus, Weihnachten → Weihnachtssong; \
+        Ostern/Osterzeit → österlich oder frühlingshaft-fröhlich; Muttertag → Song über Mütter oder Dankbarkeit; \
+        Vatertag → Song über Väter; Valentinstag → Liebeslied; Karneval → Karnevals- oder Partysong; \
+        Halloween → schaurig-lustig; Silvester/Neujahr → Neuanfang und Feiern; Geburtstag → Geburtstagssong; \
+        Tag der Deutschen Einheit → passender deutscher Song.
+        2. Sonst die Jahreszeit: Frühling → leicht und aufblühend, Sommer → sonnig, Herbst → herbstlich und warm, \
+        Winter → gemütlich und winterlich.
+        3. Feinabstimmung nach Wetter, Wochentag (Freitag feierlich, Montag motivierend) und Tagesprogramm.
+        Gib song_query als präzisen Spotify-Suchbegriff "Titel Künstler" an und begründe die Wahl in song_reason.
         """
         let factText = facts.joined(separator: "\n")
         var lastError: Error?

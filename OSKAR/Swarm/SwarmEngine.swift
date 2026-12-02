@@ -15,6 +15,22 @@ final class SwarmSignal: @unchecked Sendable {
     var level: Float = 0
     /// Kurzer Impuls, z. B. pro gesprochenem Wort.
     func pulse(_ amount: Float = 0.6) { level = max(level, amount) }
+
+    /// Stimmung des gerade laufenden Songs (nil = keine Musik). Der Schwarm bewegt sich im Ruhemodus passend dazu.
+    var musicMood: MusicMood?
+
+    private var emotion: Emotion = .neutral
+    private var emotionUntil = Date.distantPast
+    /// Gefühl setzen; nach `hold` Sekunden kehrt der Schwarm zu neutral zurück.
+    func feel(_ e: Emotion, hold: TimeInterval = 10) {
+        emotion = e
+        emotionUntil = Date().addingTimeInterval(hold)
+    }
+    /// Aktuelle Emotion verlängern (z. B. nach dem Sprechen noch kurz nachklingen lassen).
+    func linger(_ hold: TimeInterval) {
+        if Date() < emotionUntil { emotionUntil = Date().addingTimeInterval(hold) }
+    }
+    var currentEmotion: Emotion { Date() < emotionUntil ? emotion : .neutral }
 }
 
 /// Simuliert einen dreidimensionalen Partikelschwarm.
@@ -49,8 +65,8 @@ final class SwarmEngine {
             m.lobes = .random(in: 2...6)
             m.twist = Bool.random() ? .random(in: 0.7...1.4) : -.random(in: 0.7...1.4)
             m.turbulence = .random(in: 0.07...0.18)
-            m.ringTilt = .random(in: 0.3...1.1)
-            m.deform = .random(in: 0.06...0.16)
+            m.ringTilt = .random(in: 0.9...1.6)
+            m.deform = .random(in: 0.04...0.09)
             m.deformOffset = SIMD3(.random(in: -5...5), .random(in: -5...5), .random(in: -5...5))
             return m
         }
@@ -74,6 +90,24 @@ final class SwarmEngine {
     private(set) var time: Double = .random(in: 0...1000)
     private var smoothedLevel: Float = 0
     var lastFrame: Date?
+    /// Weich überblendete Wirkung der aktuellen Emotion.
+    private(set) var feel = Emotion.Feel()
+    private var lastEmotion: Emotion = .neutral
+    private var burst: Float = 0
+    private var beatPhase: Float = 0
+    /// Feldzeit – läuft je nach Emotion schneller oder langsamer.
+    private var fieldTime: Double = .random(in: 0...1000)
+    /// Kamerawinkel, ebenfalls emotionsabhängig schnell.
+    private(set) var cameraTime: Double = .random(in: 0...1000)
+    /// Aufsummierte Drehwinkel. Nie „Zeit × Tempo“ rechnen: Ändert sich das Tempo bei großer Zeit,
+    /// springt der Winkel, die Punkte rasen um die Achse und ziehen sich zu einer Säule zusammen.
+    private var idleSpin: Float = .random(in: 0...6.28)
+    private var speakSpin: Float = .random(in: 0...6.28)
+    /// Weich überblendete Bewegung zur Song-Stimmung (neutral, wenn keine Musik läuft).
+    private(set) var motion = MusicMood.Motion()
+    private var musicTime: Float = 0
+    private var swayPhase: Float = 0
+    private var swirlPhase: Float = 0
 
     init(count: Int = 560) {
         let golden = Float.pi * (3 - sqrt(5))
@@ -96,10 +130,24 @@ final class SwarmEngine {
     var level: Float { smoothedLevel }
     func weight(_ m: SwarmMode) -> Float { weights[m] ?? 0 }
 
-    func step(dt rawDt: Double, mode: SwarmMode, level: Float) {
+    func step(dt rawDt: Double, mode: SwarmMode, level: Float, emotion: Emotion = .neutral, music: MusicMood? = nil) {
         let dt = Float(min(rawDt, 1.0 / 20.0))
         time += Double(dt)
-        let t = Float(time.truncatingRemainder(dividingBy: 10_000))
+
+        // Emotion weich überblenden; beim Wechsel kurz aufblähen (Überraschung am stärksten)
+        if emotion != lastEmotion {
+            burst = max(burst, emotion.feel.burst)
+            lastEmotion = emotion
+        }
+        feel.approach(emotion.feel, 1 - exp(-dt * 1.8))
+        burst *= exp(-dt * 2.2)
+        beatPhase = (beatPhase + dt * feel.rate).truncatingRemainder(dividingBy: 1000)
+        fieldTime += Double(dt * feel.speed)
+        cameraTime += Double(dt * (0.6 + 0.4 * feel.speed))
+        let t = Float(fieldTime.truncatingRemainder(dividingBy: 10_000))
+        let pulse = emotionPulse()
+        // Song-Stimmung langsam überblenden (ca. 2 s), damit Songwechsel weich wirken
+        motion.approach(music?.motion ?? MusicMood.Motion(), 1 - exp(-dt * 0.8))
 
         // Pegel glätten (schnell rauf, langsam runter)
         let k: Float = level > smoothedLevel ? 18 : 4
@@ -120,21 +168,93 @@ final class SwarmEngine {
         let wI = weights[.idle]!, wL = weights[.listening]!, wT = weights[.thinking]!, wS = weights[.speaking]!
         let total = max(0.0001, wI + wL + wT + wS)
 
-        let follow = 1 - exp(-dt * 5.5)
+        // Song-Stimmung wirkt nur im Ruhemodus. Alle Winkel/Phasen werden aufsummiert (nie Zeit × Tempo).
+        let viz = wI / total
+        let idleSpeed = 1 + viz * (motion.speed - 1)
+        idleSpin += dt * feel.speed * idleSpeed * 0.12 * mood.twist
+        speakSpin += dt * feel.speed * 0.22 * mood.twist
+        musicTime += dt * motion.chaosRate * viz
+        swayPhase += dt * motion.swayRate * 2 * .pi * viz
+        swirlPhase += dt * motion.swirl * 0.8 * viz
+        let follow = 1 - exp(-dt * (5.5 + 10 * motion.chaos * viz))
         let lvl = smoothedLevel
 
         for i in particles.indices {
             let p = particles[i]
-            var target = SIMD3<Float>(repeating: 0)
+            var sum = SIMD3<Float>(repeating: 0)
+            var radius: Float = 0
             var bright: Float = 0
-            if wI > 0.005 { let (pos, b) = idle(p, t); target += pos * wI; bright += b * wI }
-            if wL > 0.005 { let (pos, b) = listening(p, t, lvl); target += pos * wL; bright += b * wL }
-            if wT > 0.005 { let (pos, b) = thinking(p, t); target += pos * wT; bright += b * wT }
-            if wS > 0.005 { let (pos, b) = speaking(p, t, lvl); target += pos * wS; bright += b * wS }
-            target /= total
+            func add(_ r: (SIMD3<Float>, Float), _ w: Float) {
+                sum += r.0 * w; radius += simd_length(r.0) * w; bright += r.1 * w
+            }
+            if wI > 0.005 { add(idle(p, t), wI) }
+            if wL > 0.005 { add(listening(p, t, lvl), wL) }
+            if wT > 0.005 { add(thinking(p, t), wT) }
+            if wS > 0.005 { add(speaking(p, t, lvl), wS) }
+            // Richtung mitteln, Abstand zur Mitte separat mitteln → beim Moduswechsel
+            // fällt die Wolke nicht in sich zusammen (Mittel gegenüberliegender Punkte ≈ 0).
+            let dirLen = simd_length(sum)
+            var target = dirLen > 0.0001 ? sum / dirLen * (radius / total) : p.pos
+            target = applyFeel(target, p, t, pulse)
+            target = applyMusic(target, p, viz)
             particles[i].pos += (target - p.pos) * follow
-            particles[i].brightness = bright / total
+            particles[i].brightness = bright / total * feel.bright
         }
+    }
+
+    // MARK: - Emotion
+
+    /// Globaler Rhythmus: sanftes Wogen, Herzschlag (doppelter Schlag) oder fröhliches Hüpfen.
+    private func emotionPulse() -> Float {
+        let ph = beatPhase * 2 * .pi
+        let wave = sin(ph) * feel.waveAmp
+        let beat = (pow(max(0, sin(ph)), 12) + 0.6 * pow(max(0, sin(ph - 0.9)), 12)) * feel.beatAmp
+        let hop = abs(sin(ph)) * feel.hopAmp
+        return wave + beat + hop + burst * 0.16
+    }
+
+    private func applyFeel(_ target: SIMD3<Float>, _ p: Particle, _ t: Float, _ pulse: Float) -> SIMD3<Float> {
+        // Streuung: jede Partikel-Schale weiter nach außen/innen schieben
+        let spread = 1 + (p.shell - 1) * (feel.spread - 1) * 1.5
+        var v = target * (feel.scale * spread * (1 + pulse))
+        // Heben/Hängen: Traurigkeit lässt die Wolke nach unten durchhängen, Freude hebt sie leicht
+        let len = max(0.001, simd_length(target))
+        v.y += feel.lift * (1.1 - 0.4 * target.y / len)
+        // feines Zittern (besorgt) – je Partikel eigene Phase
+        if feel.jitter > 0.0005 {
+            v += SIMD3(sin(t * 31 + p.seed * 97), sin(t * 27 + p.seed * 61), sin(t * 35 + p.seed * 43)) * feel.jitter
+        }
+        return v
+    }
+
+    // MARK: - Musik
+
+    /// Song-Visualizer nach Stimmung – nur Bewegung, Helligkeit bleibt gleich:
+    /// entspannt = langsam und weich, elegant = gegenläufig gleitende Bänder,
+    /// schnell/wild = ungeordnetes Durcheinanderwirbeln, melancholisch = langsam und leicht hängend.
+    private func applyMusic(_ target: SIMD3<Float>, _ p: Particle, _ w: Float) -> SIMD3<Float> {
+        let m = motion
+        // Gleitende Bänder: Drehung um die Achse, Winkel je nach Breitengrad unterschiedlich und gegenläufig.
+        // Drehung ändert den Abstand zur Mitte nicht → die Kugel bleibt Kugel.
+        var v = abs(swirlPhase) > 0.0001
+            ? rotate(target, axis: mood.axis, angle: swirlPhase * cos(p.home.y * 4.2)) : target
+        guard w > 0.005 else { return v }
+        let len = max(0.001, simd_length(v))
+        let dir = v / len
+        // Streuung
+        v *= 1 + (p.shell - 1) * (m.spread - 1) * 1.5 * w
+        // Weiches Wogen über die Oberfläche
+        let lat = simd_dot(dir, mood.axis)
+        v *= 1 + m.sway * w * sin(lat * 3 + swayPhase + p.seed * 0.4)
+        // Durcheinanderwirbeln (schnelle Songs)
+        if m.chaos > 0.002 {
+            let q = p.home * 2.3 + SIMD3(repeating: musicTime + p.seed * 9)
+            let n = SIMD3(noise(q), noise(q + SIMD3(5.2, 1.3, 7.7)), noise(q + SIMD3(2.9, 8.1, 3.4)))
+            v += n * (m.chaos * w * len)
+        }
+        // Schweben und Heben/Senken
+        v.y += (m.bob * sin(swayPhase * 1.3 + p.home.y * 1.5) + m.lift) * w
+        return v
     }
 
     // MARK: - Modus-Felder
@@ -146,20 +266,26 @@ final class SwarmEngine {
         return 1 + mood.deform * noise(q)
     }
 
+    /// Ruhe: große, locker gestreute, rotierende Kugel. Lebendig durch Wandern der Punkte
+    /// entlang der Oberfläche – der Radius bleibt praktisch konstant, nichts zieht sich zusammen.
     private func idle(_ p: Particle, _ t: Float) -> (SIMD3<Float>, Float) {
-        let dir = rotate(p.home, axis: mood.axis, angle: t * 0.12 * p.speed * mood.twist)
-        let n = noise(dir * 1.6 + SIMD3(repeating: t * 0.15 + p.seed * 3))
-        let breathe = 1 + 0.05 * sin(t * 0.8 + p.seed * 0.6)
-        let r = p.shell * 0.92 * breathe * shape(dir, t) + mood.turbulence * n
+        var dir = rotate(p.home, axis: mood.axis, angle: idleSpin * p.speed)
+        let q = dir * 1.3
+        let wander = SIMD3(noise(q + SIMD3(t * 0.11, p.seed * 7, 0)),
+                           noise(q + SIMD3(0, t * 0.13, p.seed * 5)),
+                           noise(q + SIMD3(p.seed * 3, 0, t * 0.12)))
+        dir = simd_normalize(dir + wander * 0.14)
+        let shell = 1 + (p.shell - 1) * 1.6                       // ca. 0.71…1.29 → gestreut
+        let wobble = 0.012 * sin(t * 0.9 + p.seed * 40)            // je Partikel eigene Phase, kein Atmen des Ganzen
+        let r = 1.04 * shell * (1 + 0.3 * (shape(dir, t) - 1)) + wobble
         let b = 0.55 + 0.25 * sin(t * 1.3 + p.seed * 30)
         return (dir * r, b)
     }
 
     private func listening(_ p: Particle, _ t: Float, _ lvl: Float) -> (SIMD3<Float>, Float) {
-        var dir = rotate(p.home, axis: SIMD3(0, 1, 0), angle: t * 0.05)
+        let dir = rotate(p.home, axis: SIMD3(0, 1, 0), angle: t * 0.05)
         let ripple = sin(dir.y * 7 - t * 4.5 + p.seed) * 0.05 * (0.4 + lvl * 2.5)
-        let r = 0.78 * (0.9 + p.shell * 0.1) * shape(dir, t) + ripple + lvl * 0.28
-        dir.y *= 0.88
+        let r = 0.92 * (0.85 + p.shell * 0.15) * shape(dir, t) + ripple + lvl * 0.18
         return (dir * r, 0.7 + lvl * 0.6)
     }
 
@@ -175,19 +301,20 @@ final class SwarmEngine {
         let angle = p.seed * .pi * 2 + t * (1.3 + 0.35 * k) * dirSign * p.speed
         let ringDir = u * cos(angle) + v * sin(angle)
         // Ringe leicht unrund und atmend statt perfekte Kreise
-        let radius = (0.42 + 0.17 * k + 0.04 * sin(angle * mood.lobes + t * 2)) * shape(ringDir, t)
-        let wobble = sin(angle * mood.lobes + t * 2.4 + k) * 0.07
-        let pos = ringDir * radius + axis * wobble
+        let radius = (0.55 + 0.15 * k + 0.04 * sin(angle * mood.lobes + t * 2)) * shape(ringDir, t)
+        // Ringe als dicke Bänder statt dünner Linien – bleiben auch von der Seite gesehen voluminös
+        let thickness = (p.speed - 1) * 0.35 + sin(angle * mood.lobes + t * 2.4 + k) * 0.08
+        let pos = ringDir * (radius + (p.shell - 1) * 0.3) + axis * thickness
         let flicker = 0.55 + 0.45 * sin(t * 9 + p.seed * 40)
         return (pos, 0.6 + 0.5 * flicker)
     }
 
     private func speaking(_ p: Particle, _ t: Float, _ lvl: Float) -> (SIMD3<Float>, Float) {
-        let dir = rotate(p.home, axis: mood.axis, angle: t * 0.22 * mood.twist)
+        let dir = rotate(p.home, axis: mood.axis, angle: speakSpin)
         let lat = simd_dot(dir, mood.axis)
         let wave = sin(lat * mood.lobes * 2.2 - t * 7 + p.seed * 0.5)
         let n = noise(dir * 2.1 + SIMD3(repeating: t * 0.4))
-        let r = p.shell * (0.9 + lvl * 0.38) * shape(dir, t) + wave * 0.07 * (0.35 + lvl * 1.6) + n * 0.04
+        let r = p.shell * (0.98 + lvl * 0.2) * shape(dir, t) + wave * 0.06 * (0.35 + lvl * 1.4) + n * 0.04
         return (dir * r, 0.75 + lvl * 0.7 + 0.15 * wave)
     }
 

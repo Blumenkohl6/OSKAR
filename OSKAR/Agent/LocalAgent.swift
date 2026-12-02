@@ -46,12 +46,14 @@ final class LocalAgent {
         Deine Antworten werden vorgelesen: kurz, natürlich, gesprochen, ohne Markdown, Listen oder Emojis.
         Antworte in der Sprache des Nutzers. Nutze deine Werkzeuge, statt zu raten. \
         Datumsangaben für Werkzeuge im Format yyyy-MM-dd'T'HH:mm in lokaler Zeit.
+        \(Emotion.silentHint)
+        \(Emotion.promptHint)
         """
     }
 
     private func makeSession() -> LanguageModelSession {
         let tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(),
-                                 WeatherTool(), TravelTool(), MusicTool()]
+                                 WeatherTool(), TravelTool(), MusicTool(), MusicControlTool()]
         let s = LanguageModelSession(tools: tools, instructions: Self.instructions)
         s.prewarm()
         return s
@@ -61,7 +63,7 @@ final class LocalAgent {
     func reset() { session = nil }
 
     func ask(_ text: String) async throws -> String {
-        let prompt = "[Jetzt: \(Self.now())]\n\(text)"
+        let prompt = "[Jetzt: \(Self.now()); \(DayContext.line())]\n\(text)"
         let s = session ?? makeSession()
         session = s
         do {
@@ -190,6 +192,19 @@ struct TravelTool: Tool {
     }
     func call(arguments a: Arguments) async throws -> String {
         await runTool(name, ["destination": .string(a.destination)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct MusicControlTool: Tool {
+    let name = "music_control"
+    let description = "Steuert die laufende Spotify-Wiedergabe: pausieren, fortsetzen, nächster/vorheriger Song, Lautstärke."
+    @Generable struct Arguments {
+        @Guide(description: "Aktion", .anyOf(["pause", "resume", "next", "previous", "volume"])) var action: String
+        @Guide(description: "Nur bei volume: Lautstärke 0 bis 100, sonst -1") var volume: Int
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["action": .string(a.action), "volume": .int(a.volume)])
     }
 }
 

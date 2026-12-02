@@ -8,7 +8,18 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     static let shared = LocationService()
     private let manager = CLLocationManager()
     private var waiters: [CheckedContinuation<CLLocation?, Never>] = []
-    private(set) var last: CLLocation?
+    /// Letzter bekannter Standort – wird gespeichert, damit das Wetter auch im Hintergrund
+    /// (Wecker bei gesperrtem Gerät, wo es keinen frischen Standort gibt) funktioniert.
+    private(set) var last: CLLocation? {
+        didSet {
+            guard let last else { return }
+            UserDefaults.standard.set([last.coordinate.latitude, last.coordinate.longitude], forKey: "lastLocation")
+        }
+    }
+    private var saved: CLLocation? {
+        guard let a = UserDefaults.standard.array(forKey: "lastLocation") as? [Double], a.count == 2 else { return nil }
+        return CLLocation(latitude: a[0], longitude: a[1])
+    }
 
     override init() {
         super.init()
@@ -23,7 +34,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             waiters.append(cont)
             manager.requestLocation()
             // Timeout, damit das Briefing nie am Standort hängt
-            Task { try? await Task.sleep(for: .seconds(8)); self.finish(self.last) }
+            Task { try? await Task.sleep(for: .seconds(8)); self.finish(self.last ?? self.saved) }
         }
     }
 
@@ -36,7 +47,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         Task { @MainActor in self.last = locs.last; self.finish(locs.last) }
     }
     nonisolated func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in self.finish(self.last) }
+        Task { @MainActor in self.finish(self.last ?? self.saved) }
     }
     nonisolated func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
         Task { @MainActor in

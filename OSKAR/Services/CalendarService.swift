@@ -57,14 +57,14 @@ actor CalendarService {
         return event.eventIdentifier ?? ""
     }
 
-    func openReminders(dueBefore: Date?) async throws -> [ReminderInfo] {
+    func openReminders(dueBefore: Date?, dueFrom: Date? = nil) async throws -> [ReminderInfo] {
         try await ensureReminderAccess()
-        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: dueBefore, calendars: nil)
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: dueFrom, ending: dueBefore, calendars: nil)
         let reminders: [EKReminder] = await withCheckedContinuation { cont in
             store.fetchReminders(matching: predicate) { cont.resume(returning: $0 ?? []) }
         }
         return reminders.map {
-            ReminderInfo(title: $0.title ?? "", due: $0.dueDateComponents?.date, notes: $0.notes)
+            ReminderInfo(title: $0.title ?? "", due: $0.dueDateComponents.flatMap { Calendar.current.date(from: $0) }, notes: $0.notes)
         }
     }
 

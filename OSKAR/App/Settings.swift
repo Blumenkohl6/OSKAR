@@ -60,6 +60,11 @@ enum Prefs {
         get { d.string(forKey: "language") ?? (Locale.current.language.languageCode?.identifier == "en" ? "en-US" : "de-DE") }
         set { d.set(newValue, forKey: "language") }
     }
+    /// Optional – an diesem Tag gibt es ein Geburtstags-Briefing samt Song.
+    static var birthday: Date? {
+        get { d.object(forKey: "birthday") as? Date }
+        set { d.set(newValue, forKey: "birthday") }
+    }
     static var userName: String {
         get { d.string(forKey: "userName") ?? "" }
         set { d.set(newValue, forKey: "userName") }
@@ -68,6 +73,11 @@ enum Prefs {
     static var computerControl: Bool {
         get { d.bool(forKey: "computerControl") }
         set { d.set(newValue, forKey: "computerControl") }
+    }
+    /// Schwarm bewegt sich passend zur Stimmung des laufenden Songs.
+    static var musicVisualizer: Bool {
+        get { d.object(forKey: "musicVisualizer") as? Bool ?? true }
+        set { d.set(newValue, forKey: "musicVisualizer") }
     }
     /// Zuletzt gespielte Songs, damit SafeWake nicht jeden Tag dasselbe wählt.
     static var recentSongs: [String] {

@@ -33,6 +33,9 @@ enum ToolBox {
                  ["destination": str("Adresse oder Ortsname")], required: ["destination"]),
             tool("play_music", "Spielt einen Song, Künstler oder eine Playlist in der Spotify-App ab.",
                  ["query": str("Suchbegriff, z. B. 'Last Christmas Wham!'")], required: ["query"]),
+            tool("music_control", "Steuert die laufende Spotify-Wiedergabe: pausieren, fortsetzen, nächster/vorheriger Song, Lautstärke.",
+                 ["action": str("Eins von: pause, resume, next, previous, volume"),
+                  "volume": num("Nur bei action=volume: Lautstärke 0–100")], required: ["action"]),
             tool("open_url", "Öffnet eine URL oder ein App-URL-Schema (z. B. maps://, mailto:).",
                  ["url": str("Vollständige URL")], required: ["url"]),
         ]
@@ -67,6 +70,7 @@ enum ToolBox {
         case "get_weather": return "Checke das Wetter …"
         case "get_travel_time": return "Berechne Fahrzeit …"
         case "play_music": return "Starte Musik …"
+        case "music_control": return "Steuere Musik …"
         case "mac_screenshot": return "Schaue auf den Bildschirm …"
         default: return name.hasPrefix("mac_") ? "Bediene den Mac …" : "Arbeite …"
         }
@@ -99,6 +103,8 @@ enum ToolBox {
                 return min.map { .text("Ca. \($0) Minuten mit dem Auto.") } ?? .error("Route nicht gefunden.")
             case "play_music":
                 return .text(await SpotifyService.play(query: input["query"]?.string ?? ""))
+            case "music_control":
+                return .text(await SpotifyService.control(input["action"]?.string ?? "", volume: input["volume"]?.int))
             case "open_url":
                 guard let s = input["url"]?.string, let url = URL(string: s) else { return .error("Ungültige URL.") }
                 #if os(iOS)

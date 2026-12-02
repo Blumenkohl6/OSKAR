@@ -26,6 +26,14 @@ final class AppModel {
 
     init() {
         agent.onStatus = { [weak self] s in self?.status = s }
+        SafeWakeRunner.onBriefing = { [weak self] b, result in
+            guard let self else { return }
+            self.lastBriefing = b
+            if !self.lines.contains(where: { $0.text == b.briefing }) {
+                self.lines.append(.init(role: .oskar, text: b.briefing))
+            }
+            self.lines.append(.init(role: .system, text: "\(result) – \(b.song_reason)"))
+        }
         NotificationCenter.default.addObserver(forName: .startSafeWake, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.runSafeWake() }
         }
@@ -37,6 +45,31 @@ final class AppModel {
     /// Nach dem Start prüfen, ob die App von einem Wecker/Kurzbefehl geöffnet wurde.
     func onLaunch() {
         agent.prewarm()
+        #if DEBUG
+        // Diagnose: App mit Startargument „-oskarTestSpotify <Song>“ starten → spielt den Song und protokolliert.
+        if let q = UserDefaults.standard.string(forKey: "oskarTestSpotify") {
+            Task { SpotifyService.log("Ergebnis: \(await SpotifyService.play(query: q))") }
+        }
+        if let cmds = UserDefaults.standard.string(forKey: "oskarTestSend") {
+            Task {
+                for c in cmds.split(separator: "|") {
+                    let r = await send(String(c), speak: false)
+                    SpotifyService.log("Befehl „\(c)“ → \(r?.isEmpty == true ? "still erledigt" : r ?? "Fehler")")
+                    try? await Task.sleep(for: .seconds(4))
+                    SpotifyService.log("Läuft: \(String(describing: await SpotifyService.isAnythingPlaying()))")
+                }
+            }
+        }
+        if let actions = UserDefaults.standard.string(forKey: "oskarTestControl") {
+            Task {
+                for a in actions.split(separator: ",") {
+                    SpotifyService.log("Steuerung \(a): \(await SpotifyService.control(String(a), volume: 60))")
+                    try? await Task.sleep(for: .seconds(3))
+                    SpotifyService.log("Läuft: \(String(describing: await SpotifyService.isAnythingPlaying()))")
+                }
+            }
+        }
+        #endif
         if SafeWakeTrigger.consumePending() { runSafeWake() }
     }
 
@@ -47,6 +80,19 @@ final class AppModel {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         lines.append(.init(role: .user, text: text))
+        // Eindeutige Musikbefehle direkt ausführen – ohne Modell und ohne Kommentar
+        if let cmd = MusicCommand.match(text) {
+            isBusy = true
+            status = "♪"
+            defer { isBusy = false; status = "" }
+            SwarmSignal.shared.mode = .idle
+            if let problem = await cmd.run() {
+                lines.append(.init(role: .system, text: problem))
+                if speak { await SpeechOutput.shared.speak(problem) }
+                return problem
+            }
+            return ""
+        }
         isBusy = true
         status = "Denke nach …"
         SwarmSignal.shared.mode = .thinking
@@ -54,8 +100,21 @@ final class AppModel {
         do {
             let answer = try await agent.ask(text)
             backendLabel = agent.lastBackend?.rawValue ?? ""
+            // Reine Aktion erledigt → kein Kommentar, nichts vorlesen
+            if answer.contains(Emotion.silentMarker) {
+                let rest = answer.replacingOccurrences(of: Emotion.silentMarker, with: "")
+                if EmotionText(rest).plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    SwarmSignal.shared.mode = .idle
+                    return ""
+                }
+            }
             lines.append(.init(role: .oskar, text: answer))
-            if speak { await SpeechOutput.shared.speak(answer) } else { SwarmSignal.shared.mode = .idle }
+            if speak {
+                await SpeechOutput.shared.speak(answer)
+            } else {
+                SwarmSignal.shared.mode = .idle
+                if let e = EmotionText(answer).last { SwarmSignal.shared.feel(e, hold: 8) }
+            }
             return answer
         } catch {
             lines.append(.init(role: .system, text: error.localizedDescription))
@@ -68,6 +127,21 @@ final class AppModel {
         Task { await send(text, speak: voiceMode) }
     }
 
+    private(set) var isListening = false
+
+    /// Tippen irgendwo: zuhören starten – oder, falls OSKAR gerade zuhört, beenden und abschicken.
+    /// Spricht OSKAR gerade, unterbricht das Tippen ihn und er hört zu.
+    func tapToTalk() {
+        if isListening { SpeechInput.shared.stop(); return }
+        if SpeechOutput.shared.isSpeaking {
+            SpeechOutput.shared.stop()
+            // kurz warten, bis die laufende Antwort-Runde abgeschlossen ist
+            Task { try? await Task.sleep(for: .milliseconds(250)); listenOnce() }
+            return
+        }
+        listenOnce()
+    }
+
     /// Einmal zuhören, dann antworten.
     func listenOnce() {
         guard !isBusy else { return }
@@ -75,7 +149,10 @@ final class AppModel {
         Task {
             do {
                 SpeechInput.shared.onPartial = { [weak self] in self?.partial = $0 }
+                isListening = true
+                defer { isListening = false }
                 let heard = try await SpeechInput.shared.listen()
+                isListening = false
                 partial = ""
                 await send(heard)
             } catch {
@@ -138,21 +215,22 @@ final class AppModel {
         Task {
             isBusy = true
             status = "Bereite dein Briefing vor …"
-            SwarmSignal.shared.mode = .thinking
             defer { isBusy = false; status = "" }
             do {
-                let b = try await BriefingService.generate()
-                lastBriefing = b
-                lines.append(.init(role: .oskar, text: b.briefing))
-                await SpeechOutput.shared.speak(b.briefing)
-                status = "♪ \(b.song_query)"
-                let result = await SpotifyService.play(query: b.song_query)
-                lines.append(.init(role: .system, text: "\(result) – \(b.song_reason)"))
-                Prefs.recentSongs = Prefs.recentSongs + [b.song_query]
+                try await SafeWakeRunner.run()
             } catch {
                 SwarmSignal.shared.mode = .idle
                 lines.append(.init(role: .system, text: "SafeWake: \(error.localizedDescription)"))
             }
         }
     }
+
+    /// App kommt nach vorn (z. B. nach dem Entsperren): Briefing anzeigen und ggf. den Song nachholen.
+    func didBecomeActive() {
+        if let text = SafeWakeRunner.recentBriefingText(), !lines.contains(where: { EmotionText($0.text).plain == EmotionText(text).plain }) {
+            lines.append(.init(role: .oskar, text: text))
+        }
+        SafeWakeRunner.playPendingSong()
+    }
+
 }

@@ -2,6 +2,7 @@ import Foundation
 import AppIntents
 import SwiftUI
 #if os(iOS) && canImport(AlarmKit)
+import UIKit
 import AlarmKit
 import ActivityKit
 #endif
@@ -48,10 +49,12 @@ struct OskarShortcuts: AppShortcutsProvider {
 
 #if os(iOS) && canImport(AlarmKit)
 /// Wird ausgeführt, wenn der Wecker mit „Briefing“ beendet wird.
+/// Öffnet die App bewusst NICHT – sonst müsste das Gerät erst entsperrt werden. Briefing und Song laufen
+/// im Hintergrund direkt auf dem Sperrbildschirm.
 @available(iOS 26.0, *)
 struct SafeWakeAlarmIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "SafeWake-Briefing"
-    static let openAppWhenRun = true
+    static let openAppWhenRun = false
 
     @Parameter(title: "Alarm-ID") var alarmID: String
 
@@ -60,7 +63,12 @@ struct SafeWakeAlarmIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        SafeWakeTrigger.fire()
+        // Zeit für das Erstellen des Briefings sichern; danach hält die Sprachausgabe die App wach.
+        let bg = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
+        Task { @MainActor in
+            do { try await SafeWakeRunner.run() } catch { SpotifyService.log("SafeWake im Hintergrund: \(error.localizedDescription)") }
+            UIApplication.shared.endBackgroundTask(bg)
+        }
         return .result()
     }
 }

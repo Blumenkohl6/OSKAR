@@ -10,6 +10,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = SpeechOutput()
     private let synth = AVSpeechSynthesizer()
     private var continuation: CheckedContinuation<Void, Never>?
+    /// Emotions-Markierungen des gerade gesprochenen Texts.
+    private var current = EmotionText("")
 
     override init() {
         super.init()
@@ -19,10 +21,18 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     var isSpeaking: Bool { synth.isSpeaking }
 
     /// Spricht den Text und kehrt zurück, wenn er fertig gesprochen ist.
-    func speak(_ text: String) async {
+    /// Emotions-Tags wie „[freude]“ werden nicht vorgelesen, sondern steuern den Schwarm,
+    /// sobald die Stimme die markierte Stelle erreicht.
+    func speak(_ raw: String) async {
         stop()
+        current = EmotionText(raw)
+        let text = current.plain
+        guard !text.isEmpty else { return }
+        if let first = current.emotion(at: 0) { SwarmSignal.shared.feel(first, hold: 600) }
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        // duckOthers: Musik wird beim Sprechen nur leiser, nicht pausiert. Kein .spokenAudio – das
+        // lässt manche Apps pausieren statt leiser werden.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         let utterance = AVSpeechUtterance(string: text)
@@ -44,9 +54,22 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func finish() {
+        let wasSpeaking = continuation != nil
         continuation?.resume()
         continuation = nil
+        #if os(iOS)
+        // Audio freigeben, damit andere Apps (Spotify) wieder in voller Lautstärke spielen dürfen.
+        if wasSpeaking { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        #endif
         if SwarmSignal.shared.mode == .speaking { SwarmSignal.shared.mode = .idle }
+        // Gefühl nach dem Sprechen noch kurz nachklingen lassen
+        if wasSpeaking { SwarmSignal.shared.linger(7) }
+    }
+
+    private func reached(_ offset: Int) {
+        if let e = current.emotion(at: offset), e != SwarmSignal.shared.currentEmotion {
+            SwarmSignal.shared.feel(e, hold: 600)
+        }
     }
 
     static func detectLanguage(_ text: String) -> String {
@@ -87,7 +110,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
         let amount = Float.random(in: 0.45...0.9) * min(1, Float(range.length) / 6 + 0.4)
-        Task { @MainActor in SwarmSignal.shared.pulse(amount) }
+        let offset = range.location
+        Task { @MainActor in
+            SwarmSignal.shared.pulse(amount)
+            self.reached(offset)
+        }
     }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in self.finish() }

@@ -27,6 +27,10 @@ final class OskarAgent {
 
         Arbeitsweise: Nutze deine Werkzeuge selbstständig, statt nachzufragen, wenn die Absicht klar ist. \
         Bevor du etwas Unumkehrbares tust (Termine löschen, Nachrichten senden, Käufe), frage kurz nach.
+
+        \(Emotion.silentHint)
+
+        \(Emotion.promptHint)
         """
     }
 
@@ -37,7 +41,7 @@ final class OskarAgent {
         let f = DateFormatter()
         f.locale = Locale(identifier: Prefs.language)
         f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
-        let context = "[Jetzt: \(f.string(from: Date())), Zeitzone \(TimeZone.current.identifier)]"
+        let context = "[Jetzt: \(f.string(from: Date())), Zeitzone \(TimeZone.current.identifier); \(DayContext.line(Date()))]"
         let checkpoint = history.count
         history.append(["role": "user", "content": [["type": "text", "text": .string("\(context)\n\(text)")]]])
 
