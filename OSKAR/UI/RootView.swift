@@ -107,6 +107,7 @@ struct RootView: View {
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
+                    .transition(.opacity)
             }
             // Chat-Verlauf nur zusammen mit dem Textfeld (nach Hochwischen)
             if showInput && !model.lines.isEmpty {
@@ -129,6 +130,7 @@ struct RootView: View {
         }
         .frame(maxWidth: 640)
         .animation(.easeInOut(duration: 0.25), value: model.status)
+        .animation(.easeOut(duration: 0.8), value: model.partial.isEmpty)
     }
 
     private func bubble(_ line: ChatLine) -> some View {

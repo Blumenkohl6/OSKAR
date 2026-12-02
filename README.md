@@ -12,11 +12,12 @@ Im Modus „Automatisch“ probiert OSKAR lokal → KIT → Claude und springt b
 
 ## Starten
 
-1. `OSKAR.xcodeproj` in Xcode 26 öffnen.
-2. Unter *Signing & Capabilities* dein Team wählen (für echte Geräte).
-3. Ziel wählen (iPhone, iPad oder „My Mac“) → Run.
-4. In den Einstellungen mindestens ein Gehirn einrichten (Apple Intelligence braucht nichts, sobald es auf dem Gerät aktiv ist).
-5. Debug-Builds: langer Druck auf den Schwarm schaltet die Bewegungsmodi durch.
+1. Einmalig `./Tools/fetch-thorsten.sh` ausführen: lädt die Offline-Stimme „Thorsten“ (Piper, CC0) und sherpa-onnx (Apache 2.0) nach `Vendor/` (~270 MB, nicht im Git).
+2. `OSKAR.xcodeproj` in Xcode 26 öffnen.
+3. Unter *Signing & Capabilities* dein Team wählen (für echte Geräte).
+4. Ziel wählen (iPhone, iPad oder „My Mac“) → Run.
+5. In den Einstellungen mindestens ein Gehirn einrichten (Apple Intelligence braucht nichts, sobald es auf dem Gerät aktiv ist).
+6. Debug-Builds: langer Druck auf den Schwarm schaltet die Bewegungsmodi durch.
 
 > Hinweis: Das Projekt liegt im iCloud-synchronisierten `Documents`-Ordner. Baue nicht mit `-derivedDataPath` in den Projektordner – codesign scheitert an iCloud-Dateiattributen. Xcodes Standard-DerivedData funktioniert.
 

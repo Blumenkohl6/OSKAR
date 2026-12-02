@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var modelID = Prefs.model
     @State private var computerControl = Prefs.computerControl
     @State private var musicVisualizer = Prefs.musicVisualizer
+    @State private var voiceID = Prefs.voiceID
     @State private var engine = Prefs.engine
     @State private var kitURL = Prefs.kitBaseURL
     @State private var kitKey = Keychain.get("kitToolboxKey")
@@ -81,15 +82,26 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Stimme", selection: $voiceID) {
+                        Text(ThorstenVoice.isAvailable && !language.hasPrefix("en") ? "Automatisch (Thorsten)" : "Automatisch (beste)").tag("")
+                        if ThorstenVoice.isAvailable && !language.hasPrefix("en") {
+                            Text("Thorsten · natürlich, offline").tag(SpeechOutput.thorstenID)
+                        }
+                        ForEach(SpeechOutput.voices(for: language), id: \.identifier) { v in
+                            Text("\(v.name) · \(SpeechOutput.qualityLabel(v))").tag(v.identifier)
+                        }
+                    }
+                    .onChange(of: voiceID) { _, id in Prefs.voiceID = id; testVoice() }
                     Text(SpeechOutput.voiceSummary())
                         .font(.footnote.monospaced())
-                    Button("Stimme testen") {
-                        Task { await SpeechOutput.shared.speak(language.hasPrefix("en")
-                            ? "Hi, I'm OSKAR. Ready when you are."
-                            : "Hallo, ich bin OSKAR. Bereit, wenn du es bist.") }
+                    Button("Stimme testen") { testVoice() }
+                    if SpeechOutput.onlyBasicVoices(for: language) && !SpeechOutput.useThorsten(for: language) {
+                        Label("Nur einfache Stimmen installiert – lade eine bessere (kostenlos), siehe unten.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.orange)
                     }
                 } header: { Text("Stimme") } footer: {
-                    Text("Für die natürlichste Stimme eine Premium-Stimme laden: Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen.")
+                    Text(Self.voiceHelp)
                 }
 
                 Section {
@@ -152,6 +164,18 @@ struct SettingsView: View {
         Prefs.kitModel = kitModel.trimmingCharacters(in: .whitespacesAndNewlines)
         Prefs.kitToolsEnabled = kitTools
     }
+
+    private func testVoice() {
+        Task { await SpeechOutput.shared.speak(language.hasPrefix("en")
+            ? "Hi, I'm OSKAR. Ready when you are."
+            : "Hallo, ich bin OSKAR. Bereit, wenn du es bist.") }
+    }
+
+    #if os(macOS)
+    private static let voiceHelp = "Bessere Stimmen kostenlos laden: Systemeinstellungen → Bedienungshilfen → Gesprochene Inhalte → Systemstimme → Stimmen verwalten → Deutsch → z. B. „Anna (Premium)“, „Helena (Erweitert)“ oder „Martin (Erweitert)“. Danach OSKAR neu öffnen."
+    #else
+    private static let voiceHelp = "Bessere Stimmen kostenlos laden: Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → z. B. „Anna (Premium)“, „Helena (Erweitert)“ oder „Martin (Erweitert)“. Danach OSKAR neu öffnen."
+    #endif
 
     private func spotifyLogin() {
         Keychain.set("spotifyClientId", spotifyId.trimmingCharacters(in: .whitespacesAndNewlines))

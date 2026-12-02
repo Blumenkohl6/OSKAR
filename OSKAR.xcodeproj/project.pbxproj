@@ -8,11 +8,36 @@
 
 /* Begin PBXBuildFile section */
 		A30000000000000000000002 /* SpotifyiOS in Frameworks */ = {isa = PBXBuildFile; platformFilters = (ios, ); productRef = AB0000000000000000000002 /* SpotifyiOS */; };
+		AC0000000000000000000011 /* sherpa-onnx-ios.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000001 /* sherpa-onnx-ios.xcframework */; platformFilters = (ios, ); };
+		AC0000000000000000000012 /* sherpa-onnx-macos.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000002 /* sherpa-onnx-macos.xcframework */; platformFilters = (macos, ); };
+		AC0000000000000000000013 /* sherpa-onnx-ios.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000001 /* sherpa-onnx-ios.xcframework */; platformFilters = (ios, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		AC0000000000000000000014 /* sherpa-onnx-macos.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000002 /* sherpa-onnx-macos.xcframework */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		AC0000000000000000000015 /* SherpaOnnx.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000003 /* SherpaOnnx.swift */; };
+		AC0000000000000000000016 /* Thorsten in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000004 /* Thorsten */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AC0000000000000000000020 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				AC0000000000000000000013 /* sherpa-onnx-ios.xcframework in Embed Frameworks */,
+				AC0000000000000000000014 /* sherpa-onnx-macos.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000001 /* OSKAR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OSKAR.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000002 /* Config */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Config; sourceTree = "<group>"; };
+		AC0000000000000000000001 /* sherpa-onnx-ios.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "sherpa-onnx-ios.xcframework"; sourceTree = "<group>"; };
+		AC0000000000000000000002 /* sherpa-onnx-macos.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "sherpa-onnx-macos.xcframework"; sourceTree = "<group>"; };
+		AC0000000000000000000003 /* SherpaOnnx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SherpaOnnx.swift; sourceTree = "<group>"; };
+		AC0000000000000000000004 /* Thorsten */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Thorsten; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -25,6 +50,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A30000000000000000000002 /* SpotifyiOS in Frameworks */,
+				AC0000000000000000000011 /* sherpa-onnx-ios.xcframework in Frameworks */,
+				AC0000000000000000000012 /* sherpa-onnx-macos.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -36,8 +63,20 @@
 			children = (
 				A20000000000000000000001 /* OSKAR */,
 				A10000000000000000000002 /* Config */,
+				AC0000000000000000000030 /* Vendor */,
 				A40000000000000000000002 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000030 /* Vendor */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000001 /* sherpa-onnx-ios.xcframework */,
+				AC0000000000000000000002 /* sherpa-onnx-macos.xcframework */,
+				AC0000000000000000000003 /* SherpaOnnx.swift */,
+				AC0000000000000000000004 /* Thorsten */,
+			);
+			path = Vendor;
 			sourceTree = "<group>";
 		};
 		A40000000000000000000002 /* Products */ = {
@@ -58,6 +97,7 @@
 				A60000000000000000000001 /* Sources */,
 				A30000000000000000000001 /* Frameworks */,
 				A60000000000000000000002 /* Resources */,
+				AC0000000000000000000020 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -117,6 +157,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC0000000000000000000016 /* Thorsten in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -127,6 +168,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC0000000000000000000015 /* SherpaOnnx.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

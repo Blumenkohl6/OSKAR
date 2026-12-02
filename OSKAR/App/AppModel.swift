@@ -50,6 +50,15 @@ final class AppModel {
         if let q = UserDefaults.standard.string(forKey: "oskarTestSpotify") {
             Task { SpotifyService.log("Ergebnis: \(await SpotifyService.play(query: q))") }
         }
+        if let say = UserDefaults.standard.string(forKey: "oskarTestSpeak") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                let t0 = Date()
+                SpotifyService.log("Sprechtest startet")
+                await SpeechOutput.shared.speak(say)
+                SpotifyService.log("Sprechtest fertig nach \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
+            }
+        }
         if let cmds = UserDefaults.standard.string(forKey: "oskarTestSend") {
             Task {
                 for c in cmds.split(separator: "|") {
@@ -128,6 +137,16 @@ final class AppModel {
     }
 
     private(set) var isListening = false
+    /// Nur während des Zuhörens Zwischenergebnisse annehmen (späte Ergebnisse ließen den Text sonst stehen).
+    private var hearing = false
+
+    /// Erkannten Satz 3 s nach der Bearbeitung ausblenden – außer es wird schon wieder etwas anderes angezeigt.
+    private func fadeOutHeard(_ heard: String) {
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if partial == heard && !hearing { partial = "" }
+        }
+    }
 
     /// Tippen irgendwo: zuhören starten – oder, falls OSKAR gerade zuhört, beenden und abschicken.
     /// Spricht OSKAR gerade, unterbricht das Tippen ihn und er hört zu.
@@ -148,13 +167,17 @@ final class AppModel {
         SpeechOutput.shared.stop()
         Task {
             do {
-                SpeechInput.shared.onPartial = { [weak self] in self?.partial = $0 }
+                SpeechInput.shared.onPartial = { [weak self] in if self?.hearing == true { self?.partial = $0 } }
                 isListening = true
-                defer { isListening = false }
+                hearing = true
+                defer { isListening = false; hearing = false }
                 let heard = try await SpeechInput.shared.listen()
                 isListening = false
-                partial = ""
+                hearing = false
+                // Erkannten Satz während der Bearbeitung zeigen, danach ausblenden
+                partial = heard
                 await send(heard)
+                fadeOutHeard(heard)
             } catch {
                 partial = ""
                 if !(error is CancellationError) { lines.append(.init(role: .system, text: error.localizedDescription)) }
@@ -173,11 +196,13 @@ final class AppModel {
         }
         voiceTask = Task {
             var silentRounds = 0
-            SpeechInput.shared.onPartial = { [weak self] in self?.partial = $0 }
+            SpeechInput.shared.onPartial = { [weak self] in if self?.hearing == true { self?.partial = $0 } }
             while voiceMode && !Task.isCancelled {
                 do {
+                    hearing = true
                     let heard = try await SpeechInput.shared.listen()
-                    partial = ""
+                    hearing = false
+                    partial = heard
                     if heard.isEmpty {
                         silentRounds += 1
                         if silentRounds >= 3 { voiceMode = false }
@@ -191,7 +216,9 @@ final class AppModel {
                         break
                     }
                     await send(heard)
+                    fadeOutHeard(heard)
                 } catch {
+                    hearing = false
                     partial = ""
                     if !(error is CancellationError) {
                         lines.append(.init(role: .system, text: error.localizedDescription))

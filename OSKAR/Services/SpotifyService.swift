@@ -15,7 +15,7 @@ enum SpotifyService {
     struct Track: Sendable { let uri: String; let name: String; let artist: String; var album: String? = nil }
 
     /// Schritt-für-Schritt-Protokoll (Konsole), um Wiedergabeprobleme auf dem Gerät nachzuvollziehen.
-    static func log(_ s: String) { print("[OSKAR.Spotify] \(s)") }
+    static func log(_ s: String) { print("[OSKAR.Spotify] \(s)"); fflush(stdout) }
 
     @discardableResult
     static func play(query: String) async -> String {
