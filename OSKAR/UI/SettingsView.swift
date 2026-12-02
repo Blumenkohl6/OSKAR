@@ -5,14 +5,32 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var apiKey = Keychain.get("anthropicKey")
     @State private var spotifyId = Keychain.get("spotifyClientId")
-    @State private var name = Prefs.userName
-    @State private var hasBirthday = Prefs.birthday != nil
-    @State private var birthday = Prefs.birthday ?? Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1))!
+    @State private var personaSummary = Prefs.personality.summary
+    @State private var factCount = Prefs.facts.count
+    @State private var briefingSummary = BriefingSettingsView.summary
+    // Profil-Übertragung
+    @State private var showExportSheet = false
+    @State private var exportFile: ProfileFile?
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var importData: Data?
+    @State private var importPassword = ""
+    @State private var askImportPassword = false
+    @State private var transferMessage = ""
+    @State private var importDone = false
     @State private var language = Prefs.language
     @State private var modelID = Prefs.model
     @State private var computerControl = Prefs.computerControl
     @State private var musicVisualizer = Prefs.musicVisualizer
     @State private var voiceID = Prefs.voiceID
+    @AppStorage("ringSound1") private var ring1 = AlarmSound.sanft.rawValue
+    @AppStorage("ringSound2") private var ring2 = AlarmSound.klassisch.rawValue
+    @AppStorage("ringSound3") private var ring3 = AlarmSound.dringend.rawValue
+    @AppStorage("safeWakeMinutes") private var safeWakeMinutes = 1
+    @AppStorage("safeWake.steps") private var swSteps = true
+    @AppStorage("safeWake.unlock") private var swUnlock = true
+    @AppStorage("safeWake.charger") private var swCharger = true
+    @AppStorage("safeWake.posture") private var swPosture = true
     @State private var engine = Prefs.engine
     @State private var kitURL = Prefs.kitBaseURL
     @State private var kitKey = Keychain.get("kitToolboxKey")
@@ -26,6 +44,23 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink {
+                        PersonalityView()
+                    } label: {
+                        settingsRow("Persönlichkeit", detail: personaSummary, symbol: "sparkles")
+                    }
+                    NavigationLink {
+                        AboutYouView()
+                    } label: {
+                        settingsRow("Über dich", detail: factCount == 0 ? "Noch nichts notiert" : factCount == 1 ? "1 Notiz" : "\(factCount) Notizen", symbol: "person.text.rectangle")
+                    }
+                    Picker("Sprache", selection: $language) {
+                        Text("Deutsch").tag("de-DE")
+                        Text("English").tag("en-US")
+                    }
+                } header: { Text("OSKAR") }
+
                 Section {
                     Picker("Modell", selection: $engine) {
                         ForEach(AIEngine.allCases) { Text($0.label).tag($0) }
@@ -69,18 +104,6 @@ struct SettingsView: View {
                     Text("API-Key von platform.claude.com. Wird nur in der Keychain gespeichert.")
                 }
 
-                Section("Persönlich") {
-                    TextField("Dein Name", text: $name)
-                    Toggle("Geburtstag angeben", isOn: $hasBirthday)
-                    if hasBirthday {
-                        DatePicker("Geburtstag", selection: $birthday, displayedComponents: .date)
-                    }
-                    Picker("Sprache", selection: $language) {
-                        Text("Deutsch").tag("de-DE")
-                        Text("English").tag("en-US")
-                    }
-                }
-
                 Section {
                     Picker("Stimme", selection: $voiceID) {
                         Text(ThorstenVoice.isAvailable && !language.hasPrefix("en") ? "Automatisch (Thorsten)" : "Automatisch (beste)").tag("")
@@ -95,6 +118,7 @@ struct SettingsView: View {
                     Text(SpeechOutput.voiceSummary())
                         .font(.footnote.monospaced())
                     Button("Stimme testen") { testVoice() }
+                    NavigationLink("Aussprache von Namen und Wörtern") { PronunciationView() }
                     if SpeechOutput.onlyBasicVoices(for: language) && !SpeechOutput.useThorsten(for: language) {
                         Label("Nur einfache Stimmen installiert – lade eine bessere (kostenlos), siehe unten.",
                               systemImage: "exclamationmark.triangle")
@@ -123,6 +147,44 @@ struct SettingsView: View {
                     Text("Für automatisches Abspielen (Spotify Premium): auf developer.spotify.com eine App anlegen, als Redirect-URI \(SpotifyAuth.redirectURI) eintragen, „Web API“ aktivieren, Client-ID hier einfügen und anmelden. Für die Song-Stimmung fragt OSKAR das eingestellte Modell einmal pro Song nach Titel und Interpret.")
                 }
 
+                Section {
+                    NavigationLink {
+                        BriefingSettingsView()
+                    } label: {
+                        settingsRow("Inhalt und Musik", detail: briefingSummary, symbol: "sun.horizon")
+                    }
+                } header: { Text("Morning Briefing") }
+
+                #if os(iOS)
+                Section {
+                    ringPicker("1. Klingeln", $ring1)
+                    ringPicker("2. Klingeln", $ring2)
+                    ringPicker("Ab dem 3. Klingeln", $ring3)
+                } header: { Text("Wecktöne") } footer: {
+                    Text("Das 1. Klingeln ist der Wecker selbst, ab dem 2. klingeln die SafeWake-Nachwecker. Antippen des Lautsprechers spielt den Ton an.")
+                }
+
+                Section {
+                    Stepper(value: $safeWakeMinutes, in: 1...15) {
+                        LabeledContent("Frist nach dem ersten Klingeln", value: safeWakeMinutes == 1 ? "1 Minute" : "\(safeWakeMinutes) Minuten")
+                    }
+                    signalToggle(.steps, $swSteps)
+                    signalToggle(.unlock, $swUnlock)
+                    signalToggle(.charger, $swCharger)
+                    signalToggle(.posture, $swPosture)
+                    NavigationLink("Protokoll der letzten Abläufe") { SafeWakeLogView() }
+                    Button("Mitteilung testen") {
+                        if #available(iOS 26.0, *) { WakeCheck.requestNotificationPermission(); WakeCheck.postAwake(round: 0, walked: false) }
+                    }
+                } header: { Text("SafeWake") } footer: {
+                    if !(swSteps || swUnlock || swCharger || swPosture) {
+                        Text("Ohne Signale kann SafeWake nichts erkennen und ist aus.").foregroundStyle(.orange)
+                    } else {
+                        Text("SafeWake schaltest du pro Wecker im Morning Briefing ein. Es erkennt nach dem Wecker, ob du wirklich aufgestanden bist, und meldet sich dann mit einer Mitteilung. Schritte allein reichen; Entsperren, Ladekabel und Handylage zählen nur zusammen – wer im Bett am Handy hängt, gilt nicht als wach. Die ersten Sekunden nach dem Wecker werden ignoriert, weil die Vibration selbst Bewegung erzeugt. Alles bleibt auf dem Gerät.")
+                    }
+                }
+                #endif
+
                 #if os(macOS)
                 Section {
                     Toggle("OSKAR darf den Mac bedienen", isOn: $computerControl)
@@ -133,27 +195,99 @@ struct SettingsView: View {
                 #endif
 
                 Section {
+                    Button { save(); showExportSheet = true } label: {
+                        Label("Profil exportieren …", systemImage: "square.and.arrow.up")
+                    }
+                    Button { showImporter = true } label: {
+                        Label("Profil importieren …", systemImage: "square.and.arrow.down")
+                    }
+                    if !transferMessage.isEmpty {
+                        Text(transferMessage).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: { Text("Profil übertragen") } footer: {
+                    Text("Nimmt alle Einstellungen, Persönlichkeit, Notizen über dich, Wecker und auf Wunsch die API-Schlüssel mit – verschlüsselt mit einem Passwort deiner Wahl. Die Offline-Stimme und heruntergeladene Daten bleiben auf dem Gerät.")
+                }
+
+                Section {
                     Button("Neues Gespräch", role: .destructive) { model.newConversation() }
                 }
             }
             .formStyle(.grouped)
+            .onAppear {
+                // Nach Rückkehr aus den Unterseiten Zusammenfassungen auffrischen
+                personaSummary = Prefs.personality.summary
+                factCount = Prefs.facts.count
+                briefingSummary = BriefingSettingsView.summary
+            }
             .navigationTitle("Einstellungen")
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fertig") { save(); dismiss() }
                 }
             }
+            #endif
+        }
+        .macSheetBar("Einstellungen") { save(); dismiss() }
+        .sheet(isPresented: $showExportSheet) {
+            ProfileExportSheet { file in
+                exportFile = file
+                showExporter = true
+            }
+        }
+        .fileExporter(isPresented: $showExporter, document: exportFile, contentType: .json,
+                      defaultFilename: "OSKAR-Profil.oskarprofile") { result in
+            switch result {
+            case .success: transferMessage = "Profil gespeichert. Auf dem anderen Gerät: Einstellungen → Profil importieren."
+            case .failure(let e): transferMessage = "Export fehlgeschlagen: \(e.localizedDescription)"
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json, .data]) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            importData = try? Data(contentsOf: url)
+            importPassword = ""
+            if importData != nil { askImportPassword = true } else { transferMessage = "Datei ließ sich nicht lesen." }
+        }
+        .alert("Profil-Passwort", isPresented: $askImportPassword) {
+            SecureField("Passwort", text: $importPassword)
+            Button("Importieren") { runImport() }
+            Button("Abbrechen", role: .cancel) { importData = nil }
+        } message: {
+            Text("Das Passwort, mit dem das Profil exportiert wurde. Danach werden alle Einstellungen dieses Geräts überschrieben.")
+        }
+        .alert("Profil übernommen", isPresented: $importDone) {
+            // Ohne Speichern schließen – sonst würden die alten Werte dieser Ansicht das Import-Ergebnis überschreiben
+            Button("OK") { dismiss() }
+        } message: {
+            Text(transferMessage)
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 560)
         #endif
     }
 
+    private func runImport() {
+        guard let data = importData else { return }
+        let pw = importPassword
+        Task {
+            do {
+                let s = try await ProfileTransfer.importProfile(data, password: pw)
+                let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateStyle = .medium; f.timeStyle = .short
+                transferMessage = "\(s.settings) Einstellungen und \(s.secrets) Schlüssel übernommen"
+                    + (s.device.isEmpty ? "" : " (von \(s.device)\(s.created.map { ", \(f.string(from: $0))" } ?? ""))") + "."
+                importDone = true
+            } catch {
+                transferMessage = error.localizedDescription
+            }
+            importData = nil
+        }
+    }
+
     private func save() {
         Keychain.set("anthropicKey", apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.set("spotifyClientId", spotifyId.trimmingCharacters(in: .whitespacesAndNewlines))
-        Prefs.userName = name
-        Prefs.birthday = hasBirthday ? birthday : nil
         Prefs.language = language
         Prefs.model = modelID
         Prefs.computerControl = computerControl
@@ -163,6 +297,53 @@ struct SettingsView: View {
         Keychain.set("kitToolboxKey", kitKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Prefs.kitModel = kitModel.trimmingCharacters(in: .whitespacesAndNewlines)
         Prefs.kitToolsEnabled = kitTools
+    }
+
+    private func signalToggle(_ s: WakeSignal, _ on: Binding<Bool>) -> some View {
+        Toggle(isOn: on) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.title)
+                    Text(s.detail).font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: { Image(systemName: s.symbol) }
+        }
+    }
+
+    private func ringPicker(_ title: String, _ value: Binding<String>) -> some View {
+        HStack {
+            Picker(title, selection: value) {
+                ForEach(AlarmSound.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            Button {
+                SoundPreview.play(AlarmSound(rawValue: value.wrappedValue) ?? .standard)
+            } label: {
+                Image(systemName: "speaker.wave.2")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("\(title) anhören")
+        }
+        .onChange(of: value.wrappedValue) { _, new in
+            SoundPreview.play(AlarmSound(rawValue: new) ?? .standard)
+            // Wecker mit dem neuen Ton neu stellen
+            #if os(iOS)
+            if title.hasPrefix("1."), #available(iOS 26.0, *) { Task { await MorningAlarmScheduler.rescheduleAll() } }
+            #endif
+        }
+    }
+
+    private func settingsRow(_ title: String, detail: String, symbol: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Color(red: 0.42, green: 0.72, blue: 1))
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func testVoice() {
@@ -200,6 +381,90 @@ struct SettingsView: View {
             } catch {
                 kitMessage = "Nicht erreichbar – KIT-Netz oder VPN aktiv?"
             }
+        }
+    }
+}
+
+#if os(iOS)
+/// Was SafeWake zuletzt erkannt hat – Zeile für Zeile.
+private struct SafeWakeLogView: View {
+    @State private var lines = SafeWakeLog.lines.reversed() as [String]
+    var body: some View {
+        List {
+            if lines.isEmpty {
+                Text("Noch kein SafeWake-Ablauf aufgezeichnet.").foregroundStyle(.secondary)
+            }
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                Text(l).font(.footnote.monospacedDigit()).textSelection(.enabled)
+            }
+        }
+        .navigationTitle("SafeWake-Protokoll")
+        .toolbar {
+            Button("Leeren", role: .destructive) { SafeWakeLog.clear(); lines = [] }.disabled(lines.isEmpty)
+        }
+    }
+}
+#endif
+
+/// Export: was mitkommt und mit welchem Passwort verschlüsselt wird.
+private struct ProfileExportSheet: View {
+    let onReady: (ProfileFile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var options = ProfileTransfer.Options()
+    @State private var password = ""
+    @State private var repeatPassword = ""
+    @State private var error = ""
+    @State private var working = false
+
+    private var valid: Bool { password.count >= 6 && password == repeatPassword }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("API-Schlüssel und Zugangsdaten", isOn: $options.secrets)
+                    Toggle("Spotify-Anmeldung", isOn: $options.spotifyLogin)
+                } header: { Text("Mitnehmen") } footer: {
+                    Text("Einstellungen, Persönlichkeit, Notizen und Wecker kommen immer mit. Die Spotify-Anmeldung nur zum Umziehen mitnehmen: Spotify erneuert sie beim Benutzen, danach ist das andere Gerät abgemeldet.")
+                }
+                Section {
+                    SecureField("Passwort (mind. 6 Zeichen)", text: $password)
+                    SecureField("Passwort wiederholen", text: $repeatPassword)
+                } header: { Text("Verschlüsselung") } footer: {
+                    Text(error.isEmpty ? "Ohne dieses Passwort lässt sich das Profil nicht öffnen – auch nicht von OSKAR. Gut merken." : error)
+                        .foregroundStyle(error.isEmpty ? Color.secondary : Color.orange)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Profil exportieren")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Exportieren", action: export).disabled(!valid || working) }
+            }
+            #endif
+            .macSheetBar("Profil exportieren", doneLabel: "Exportieren", doneDisabled: !valid || working,
+                         cancel: { dismiss() }, done: export)
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 380)
+        #endif
+    }
+
+    private func export() {
+        working = true
+        let pw = password, opts = options
+        Task {
+            do {
+                let data = try await Task.detached { try ProfileTransfer.export(password: pw, options: opts) }.value
+                dismiss()
+                try? await Task.sleep(for: .milliseconds(400)) // Sheet erst schließen, dann Speichern-Dialog
+                onReady(ProfileFile(data: data))
+            } catch {
+                self.error = error.localizedDescription
+            }
+            working = false
         }
     }
 }

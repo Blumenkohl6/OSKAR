@@ -12,8 +12,15 @@
 	<string>OSKAR hört zu, wenn du ihn per Sprache steuerst.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>OSKAR wandelt deine Sprache in Text um, um deine Anweisungen zu verstehen.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<key>NSMotionUsageDescription</key>
+	<string>SafeWake erkennt an Schritten und Bewegung, ob du nach dem Wecker wirklich aufgestanden bist.</string>
 	<key>NSAlarmKitUsageDescription</key>
-	<string>SafeWake weckt dich mit einem persönlichen Briefing und passender Musik.</string>
+	<string>Das Morning Briefing weckt dich mit einem persönlichen Briefing und passender Musik; SafeWake stellt bei Bedarf einen Nachwecker.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>OSKAR steuert auf deinen Wunsch hin andere Apps auf dem Mac.</string>
 	<key>NSSupportsLiveActivities</key>

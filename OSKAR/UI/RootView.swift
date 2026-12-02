@@ -8,11 +8,14 @@ struct RootView: View {
     /// Textfeld ist standardmäßig versteckt – nach oben wischen zeigt es, nach unten wischen versteckt es.
     @State private var showInput = false
     @FocusState private var inputFocused: Bool
+    @State private var browser = OskarBrowser.shared
 
     private let accent = Color(red: 0.35, green: 0.65, blue: 1)
 
     var body: some View {
         ZStack {
+            // OSKARs Browser lebt unsichtbar hier, damit Seiten auch ohne Ansicht laufen
+            HiddenBrowserSlot()
             SwarmView()
                 .ignoresSafeArea()
                 // Chat offen → Schwarm tritt weichgezeichnet in den Hintergrund
@@ -45,6 +48,15 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showSafeWake) { SafeWakeView() }
+        .sheet(isPresented: $browser.showSheet) { BrowserSheet() }
+        .alert("Erlauben?", isPresented: Binding(get: { browser.pendingConfirmation != nil },
+                                                set: { if !$0, browser.pendingConfirmation != nil { browser.answer(false) } })) {
+            Button("Erlauben") { browser.answer(true) }
+            Button("Nicht erlauben", role: .cancel) { browser.answer(false) }
+            Button("Selbst ansehen") { browser.answer(false); browser.showSheet = true }
+        } message: {
+            Text(browser.pendingConfirmation ?? "")
+        }
         .onAppear { if model.needsSetup { showSettings = true } }
         .contentShape(Rectangle())
         .simultaneousGesture(swipe) // überall auf dem Bildschirm wischbar
@@ -75,7 +87,7 @@ struct RootView: View {
 
     private var topBar: some View {
         HStack {
-            iconButton("sun.horizon", label: "SafeWake") { showSafeWake = true }
+            iconButton("sun.horizon", label: "Morning Briefing") { showSafeWake = true }
             Spacer()
             VStack(spacing: 2) {
                 Text("OSKAR")
@@ -89,6 +101,9 @@ struct RootView: View {
                 }
             }
             Spacer()
+            if browser.used {
+                iconButton(browser.isLoading ? "globe.badge.chevron.backward" : "globe", label: "OSKAR-Browser") { browser.showSheet = true }
+            }
             iconButton("gearshape", label: "Einstellungen") { showSettings = true }
         }
         .padding(.top, 8)

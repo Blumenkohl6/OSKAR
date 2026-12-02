@@ -28,7 +28,7 @@ enum SafeWakeTrigger {
 
 /// Kurzbefehl „SafeWake starten“ – nutzbar in Kurzbefehle-Automationen (alle Plattformen).
 struct StartSafeWakeIntent: AppIntent {
-    static let title: LocalizedStringResource = "SafeWake starten"
+    static let title: LocalizedStringResource = "Morning Briefing starten"
     static let description = IntentDescription("Startet OSKARs Morgenbriefing mit Musik.")
     static let openAppWhenRun = true
 
@@ -42,18 +42,19 @@ struct StartSafeWakeIntent: AppIntent {
 struct OskarShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: StartSafeWakeIntent(),
-                    phrases: ["Starte SafeWake mit \(.applicationName)", "Guten Morgen \(.applicationName)"],
-                    shortTitle: "SafeWake", systemImageName: "sun.horizon.fill")
+                    phrases: ["Starte das Morning Briefing mit \(.applicationName)", "Guten Morgen \(.applicationName)"],
+                    shortTitle: "Morning Briefing", systemImageName: "sun.horizon.fill")
     }
 }
 
 #if os(iOS) && canImport(AlarmKit)
-/// Wird ausgeführt, wenn der Wecker mit „Briefing“ beendet wird.
+/// Wird ausgeführt, wenn ein Wecker mit „Briefing“ beendet wird.
 /// Öffnet die App bewusst NICHT – sonst müsste das Gerät erst entsperrt werden. Briefing und Song laufen
 /// im Hintergrund direkt auf dem Sperrbildschirm.
+/// (Name bleibt aus Kompatibilität mit bereits gestellten Weckern „SafeWakeAlarmIntent“.)
 @available(iOS 26.0, *)
 struct SafeWakeAlarmIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "SafeWake-Briefing"
+    static let title: LocalizedStringResource = "Morning Briefing"
     static let openAppWhenRun = false
 
     @Parameter(title: "Alarm-ID") var alarmID: String
@@ -65,8 +66,14 @@ struct SafeWakeAlarmIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         // Zeit für das Erstellen des Briefings sichern; danach hält die Sprachausgabe die App wach.
         let bg = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
+        // SafeWake – nur wenn für diesen Wecker eingeschaltet. Frist ab dem ersten Klingeln.
+        if let id = UUID(uuidString: alarmID), let alarm = AlarmStore.shared.alarm(id: id) {
+            if alarm.safeWake { WakeCheck.shared.begin(alarmTime: alarm.lastFire()) }
+            // Einmaliger Wecker ist erledigt
+            if alarm.isOnce { var a = alarm; a.enabled = false; await AlarmStore.shared.upsert(a) }
+        }
         Task { @MainActor in
-            do { try await SafeWakeRunner.run() } catch { SpotifyService.log("SafeWake im Hintergrund: \(error.localizedDescription)") }
+            do { try await SafeWakeRunner.run() } catch { SpotifyService.log("Morning Briefing im Hintergrund: \(error.localizedDescription)") }
             UIApplication.shared.endBackgroundTask(bg)
         }
         return .result()
@@ -76,47 +83,58 @@ struct SafeWakeAlarmIntent: LiveActivityIntent {
 @available(iOS 26.0, *)
 struct SafeWakeMetadata: AlarmMetadata {}
 
-/// Echter System-Wecker über AlarmKit (iOS 26+): klingelt auch im Stumm-/Fokusmodus
-/// und startet beim Beenden OSKARs Briefing.
+/// Stellt einzelne Wecker als echte System-Wecker über AlarmKit (iOS 26+): klingeln auch im Stumm-/Fokusmodus
+/// und starten beim Beenden OSKARs Briefing.
 @available(iOS 26.0, *)
 @MainActor
-enum SafeWakeScheduler {
-    private static let idKey = "safeWakeAlarmID"
-
-    static func schedule(hour: Int, minute: Int, weekdays: Set<Locale.Weekday>) async throws {
+enum MorningAlarmScheduler {
+    static func authorize() async throws {
         let manager = AlarmManager.shared
         if manager.authorizationState != .authorized {
             guard try await manager.requestAuthorization() == .authorized else {
-                throw NSError(domain: "OSKAR", code: 20, userInfo: [NSLocalizedDescriptionKey: "Wecker-Berechtigung nicht erteilt."])
+                throw NSError(domain: "OSKAR", code: 20, userInfo: [NSLocalizedDescriptionKey: "Wecker-Berechtigung nicht erteilt – in den iOS-Einstellungen unter OSKAR erlauben."])
             }
         }
-        cancel()
+    }
 
-        let id = UUID()
+    static func schedule(_ a: WakeAlarm) async throws {
+        try await authorize()
+        let schedule: Alarm.Schedule
+        if a.isOnce {
+            guard let when = a.nextFire() else {
+                throw NSError(domain: "OSKAR", code: 21, userInfo: [NSLocalizedDescriptionKey: "Dieser Zeitpunkt liegt in der Vergangenheit."])
+            }
+            schedule = .fixed(when)
+        } else {
+            let all: [Locale.Weekday] = [.monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday]
+            schedule = .relative(.init(time: .init(hour: a.hour, minute: a.minute),
+                                       repeats: .weekly(a.days.sorted().map { all[$0 - 1] })))
+        }
         let stop = AlarmButton(text: "Briefing", textColor: .white, systemImageName: "sun.horizon.fill")
         let snooze = AlarmButton(text: "Schlummern", textColor: .white, systemImageName: "zzz")
-        let alert = AlarmPresentation.Alert(title: "Guten Morgen – OSKAR SafeWake",
+        let title = a.label.isEmpty ? "Guten Morgen – OSKAR" : a.label
+        let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title),
                                             stopButton: stop, secondaryButton: snooze, secondaryButtonBehavior: .countdown)
         let attributes = AlarmAttributes<SafeWakeMetadata>(presentation: AlarmPresentation(alert: alert),
                                                            tintColor: Color(red: 0.3, green: 0.6, blue: 1))
-        let recurrence: Alarm.Schedule.Relative.Recurrence = weekdays.isEmpty ? .never : .weekly(Array(weekdays))
-        let schedule = Alarm.Schedule.relative(.init(time: .init(hour: hour, minute: minute), repeats: recurrence))
         let config = AlarmManager.AlarmConfiguration<SafeWakeMetadata>(
             countdownDuration: .init(preAlert: nil, postAlert: 9 * 60),
             schedule: schedule,
             attributes: attributes,
-            stopIntent: SafeWakeAlarmIntent(alarmID: id.uuidString))
-        _ = try await manager.schedule(id: id, configuration: config)
-        UserDefaults.standard.set(id.uuidString, forKey: idKey)
+            stopIntent: SafeWakeAlarmIntent(alarmID: a.id.uuidString),
+            sound: sound(Prefs.ringSound(1)))
+        _ = try await AlarmManager.shared.schedule(id: a.id, configuration: config)
     }
 
-    static func cancel() {
-        if let s = UserDefaults.standard.string(forKey: idKey), let id = UUID(uuidString: s) {
-            try? AlarmManager.shared.cancel(id: id)
-        }
-        UserDefaults.standard.removeObject(forKey: idKey)
+    static func cancel(_ id: UUID) { try? AlarmManager.shared.cancel(id: id) }
+
+    static func sound(_ s: AlarmSound) -> AlertConfiguration.AlertSound {
+        s.file.map { .named($0) } ?? .default
     }
 
-    static var isScheduled: Bool { UserDefaults.standard.string(forKey: idKey) != nil }
+    /// Nach Änderung des Wecktons alle aktiven Wecker neu stellen.
+    static func rescheduleAll() async {
+        for a in AlarmStore.shared.alarms where a.enabled { cancel(a.id); try? await schedule(a) }
+    }
 }
 #endif

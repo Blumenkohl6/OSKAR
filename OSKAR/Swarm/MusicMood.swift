@@ -77,6 +77,8 @@ enum MusicMood: String, CaseIterable, Sendable {
     }
 
     static func from(_ text: String) -> MusicMood? {
+        let t0 = text.lowercased()
+        if let exact = MusicMood.allCases.first(where: { $0.rawValue == t0 || $0.label == t0 }) { return exact }
         let t = text.lowercased().folding(options: .diacriticInsensitive, locale: nil)
             .replacingOccurrences(of: "ä", with: "ae").replacingOccurrences(of: "ö", with: "oe")
         let keys: [(String, MusicMood)] = [("entspannt", .entspannt), ("vertraeumt", .vertraeumt), ("vertraumt", .vertraeumt),
@@ -88,19 +90,88 @@ enum MusicMood: String, CaseIterable, Sendable {
     }
 }
 
+/// Mischung mehrerer Stimmungen mit Anteilen (z. B. 60 % episch, 40 % energisch).
+/// Da sich nicht erkennen lässt, welche Stimmung gerade an der jeweiligen Liedstelle dominiert,
+/// bewegt sich der Schwarm in der anteiligen Mischung aller erkannten Stimmungen.
+struct MoodMix: Sendable, Equatable {
+    let parts: [(mood: MusicMood, share: Float)]
+
+    static func == (a: MoodMix, b: MoodMix) -> Bool { a.storage == b.storage }
+
+    init(_ parts: [(MusicMood, Float)]) {
+        // Gleiche Stimmungen zusammenfassen, auf 100 % normieren, größte zuerst
+        var sum: [MusicMood: Float] = [:]
+        for (m, s) in parts where s > 0 { sum[m, default: 0] += s }
+        let total = sum.values.reduce(0, +)
+        self.parts = total > 0
+            ? sum.map { (mood: $0.key, share: $0.value / total) }.sorted { $0.share > $1.share }
+            : []
+    }
+
+    init(single: MusicMood) { self.init([(single, 1)]) }
+
+    var isEmpty: Bool { parts.isEmpty }
+
+    /// Gewichteter Mittelwert aller Bewegungen.
+    var motion: MusicMood.Motion {
+        var m = MusicMood.Motion()
+        guard !parts.isEmpty else { return m }
+        m.speed = 0; m.chaos = 0; m.chaosRate = 0; m.sway = 0; m.swayRate = 0; m.swirl = 0; m.spread = 0; m.bob = 0; m.lift = 0
+        for (mood, w) in parts {
+            let x = mood.motion
+            m.speed += x.speed * w; m.chaos += x.chaos * w; m.chaosRate += x.chaosRate * w
+            m.sway += x.sway * w; m.swayRate += x.swayRate * w; m.swirl += x.swirl * w
+            m.spread += x.spread * w; m.bob += x.bob * w; m.lift += x.lift * w
+        }
+        return m
+    }
+
+    var label: String { parts.map { "\($0.mood.label) \(Int(($0.share * 100).rounded())) %" }.joined(separator: ", ") }
+
+    /// Speicherform „episch:60,energisch:40“.
+    var storage: String { parts.map { "\($0.mood.rawValue):\(Int(($0.share * 100).rounded()))" }.joined(separator: ",") }
+
+    init?(storage: String) {
+        let p = storage.split(separator: ",").compactMap { item -> (MusicMood, Float)? in
+            let kv = item.split(separator: ":")
+            guard kv.count == 2, let m = MusicMood(rawValue: String(kv[0])), let v = Float(kv[1]) else { return nil }
+            return (m, v)
+        }
+        guard !p.isEmpty else { return nil }
+        self.init(p)
+    }
+
+    /// Liest Antworten wie „episch 60, energisch 30, wild 10“ oder „episch: 60 %“. Ohne Zahlen zählt das erste Stimmungswort.
+    static func parse(_ text: String) -> MoodMix? {
+        let t = text.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+            .replacingOccurrences(of: "ä", with: "ae").replacingOccurrences(of: "ö", with: "oe")
+        var parts: [(MusicMood, Float)] = []
+        if let re = try? NSRegularExpression(pattern: #"([a-z]+)\s*[:=\-]?\s*(\d{1,3})\s*%?"#) {
+            for m in re.matches(in: t, range: NSRange(t.startIndex..., in: t)) {
+                guard let wr = Range(m.range(at: 1), in: t), let nr = Range(m.range(at: 2), in: t),
+                      let mood = MusicMood.from(String(t[wr])), let v = Float(t[nr]), v > 0 else { continue }
+                parts.append((mood, min(v, 100)))
+            }
+        }
+        if !parts.isEmpty { return MoodMix(parts) }
+        return MusicMood.from(text).map { MoodMix(single: $0) }
+    }
+}
+
 /// Bestimmt die Stimmung eines Songs mit dem gerade verfügbaren Modell (lokal, KIT oder Claude)
 /// und merkt sie sich, damit jeder Song nur einmal nachgefragt wird.
 @MainActor
 enum SongMoodClassifier {
-    private static let cacheKey = "songMoods3"
+    private static let cacheKey = "songMoods4"
 
-    static func mood(uri: String, name: String, artist: String) async -> MusicMood? {
+    static func mood(uri: String, name: String, artist: String) async -> MoodMix? {
         var cache = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
-        if let raw = cache[uri], let m = MusicMood(rawValue: raw) { return m }
+        if let raw = cache[uri], let m = MoodMix(storage: raw) { return m }
         let prompt = """
-        Welche Stimmung hat der Song „\(name)“ von \(artist)? \
-        Antworte mit genau einem Wort aus dieser Liste: \
+        Welche Stimmungen hat der Song „\(name)“ von \(artist)? Verteile 100 Prozent auf die ein bis vier \
+        passendsten Stimmungen aus dieser Liste: \
         \(MusicMood.allCases.map(\.rawValue).joined(separator: ", ")). \
+        Antworte nur in der Form „stimmung prozent, stimmung prozent“, z. B. „<stimmung> 60, <stimmung> 40“. \
         entspannt = ruhig und gelassen, vertraeumt = schwebend, elegant = edel und fließend (z. B. Klassik, Jazz-Balladen), \
         romantisch = Liebeslied, froehlich = gut gelaunt, festlich = feierlich (z. B. Weihnachten), \
         episch = groß und dramatisch, energisch = schnell und treibend, wild = sehr schnell und chaotisch (Metal, Drum and Bass), \
@@ -130,9 +201,9 @@ enum SongMoodClassifier {
                 #endif
             }
             if let reply { SpotifyService.log("Stimmungs-Antwort (\(backend.rawValue)): \(reply.prefix(80))") }
-            if let reply, let m = MusicMood.from(reply) {
-                cache[uri] = m.rawValue
-                if cache.count > 300 { cache = [uri: m.rawValue] }
+            if let reply, let m = MoodMix.parse(reply), !m.isEmpty {
+                cache[uri] = m.storage
+                if cache.count > 300 { cache = [uri: m.storage] }
                 UserDefaults.standard.set(cache, forKey: cacheKey)
                 return m
             }

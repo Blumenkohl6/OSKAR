@@ -61,29 +61,7 @@ final class ThorstenVoice: @unchecked Sendable {
     }
 
     /// Schreibweisen, die eSpeak sonst holprig vorliest.
-    static func normalize(_ s: String) -> String {
-        var t = s
-        let rules: [(String, String)] = [
-            (#"\b(\d{1,2}):00\s*Uhr\b"#, "$1 Uhr"),
-            (#"\b(\d{1,2}):00\b"#, "$1 Uhr"),
-            (#"\b(\d{1,2}):(\d{2})\s*Uhr\b"#, "$1 Uhr $2"),
-            (#"\b(\d{1,2}):(\d{2})\b"#, "$1 Uhr $2"),
-            (#"\s*°\s*C\b"#, " Grad"),
-            (#"\s*°"#, " Grad"),
-            (#"\s*%"#, " Prozent"),
-            (#"\bkm/h\b"#, "Kilometer pro Stunde"),
-            (#"\bz\.\s?B\."#, "zum Beispiel"),
-            (#"\bca\."#, "circa"),
-            (#"\bbzw\."#, "beziehungsweise"),
-            (#"\busw\."#, "und so weiter"),
-            (#"\bggf\."#, "gegebenenfalls"),
-            (#"(\d)\s*–\s*(\d)"#, "$1 bis $2"),
-            (#"[–—]"#, ","),
-            (#"[*_#`]"#, ""),
-        ]
-        for (p, r) in rules { t = t.replacingOccurrences(of: p, with: r, options: .regularExpression) }
-        return t
-    }
+    static func normalize(_ s: String) -> String { Pronunciation.prepare(s) }
 
     /// Lautstärkeverlauf in 50-ms-Fenstern (0…1), damit der Schwarm im Takt der Stimme pulsiert.
     static func envelope(_ buf: AVAudioPCMBuffer, window: Double = 0.05) -> [Float] {

@@ -14,6 +14,12 @@ final class SpeechInput {
     private var transcript = ""
     var onPartial: ((String) -> Void)?
 
+    // Selbstregelnde Pegel-Anzeige: Grundrauschen und Spitzen werden mitgeführt, damit der Schwarm
+    // auf jedem Gerät gleich stark reagiert (iPhone/iPad liefern im Messmodus ohne Verstärkung viel leiser).
+    private var noiseFloor: Float = -60
+    private var peak: Float = -35
+    private var levelLog = 0
+
     static func requestPermissions() async -> Bool {
         let speech = await withCheckedContinuation { c in
             SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
@@ -50,13 +56,14 @@ final class SpeechInput {
         request = req
         transcript = ""
 
+        noiseFloor = -60; peak = -35; levelLog = 0
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             req.append(buffer)
-            let level = Self.rms(buffer)
-            Task { @MainActor in SwarmSignal.shared.level = max(SwarmSignal.shared.level, level) }
+            let db = Self.decibels(buffer)
+            Task { @MainActor in self.feedLevel(db) }
         }
         engine.prepare()
         try engine.start()
@@ -125,13 +132,26 @@ final class SpeechInput {
         #endif
     }
 
-    nonisolated private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
-        guard let data = buffer.floatChannelData?[0] else { return 0 }
+    nonisolated private static func decibels(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let data = buffer.floatChannelData?[0] else { return -100 }
         let n = Int(buffer.frameLength)
-        guard n > 0 else { return 0 }
+        guard n > 0 else { return -100 }
         var sum: Float = 0
         for i in 0..<n { sum += data[i] * data[i] }
-        let db = 20 * log10(sqrt(sum / Float(n)) + 1e-7)
-        return max(0, min(1, (db + 50) / 40))
+        return 20 * log10(sqrt(sum / Float(n)) + 1e-7)
+    }
+
+    /// Pegel relativ zu Grundrauschen und jüngsten Spitzen → 0…1 für den Schwarm.
+    private func feedLevel(_ db: Float) {
+        // Grundrauschen folgt nach unten sofort, nach oben nur langsam; Spitzen klingen langsam ab
+        noiseFloor = db < noiseFloor ? db : noiseFloor + (db - noiseFloor) * 0.003
+        peak = max(db, peak - 0.08)
+        let range = max(14, peak - noiseFloor)
+        let level = max(0, min(1, (db - noiseFloor - 4) / range))
+        SwarmSignal.shared.level = max(SwarmSignal.shared.level, level)
+        #if DEBUG
+        levelLog += 1
+        if levelLog % 25 == 0 { print("[OSKAR.Pegel] dB \(Int(db)) Rauschen \(Int(noiseFloor)) Spitze \(Int(peak)) → \(String(format: "%.2f", level))"); fflush(stdout) }
+        #endif
     }
 }

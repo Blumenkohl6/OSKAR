@@ -12,17 +12,23 @@ import AppKit
 /// Ohne Login: Spotify mit Track-URI bzw. Suche öffnen (Spotify startet dann nicht zuverlässig selbst).
 @MainActor
 enum SpotifyService {
-    struct Track: Sendable { let uri: String; let name: String; let artist: String; var album: String? = nil }
+    struct Track: Sendable {
+        let uri: String; let name: String; let artist: String; var album: String? = nil
+        /// Playlist oder Album als Ganzes abspielen (statt eines einzelnen Songs)
+        var isContext = false
+    }
+
+    enum PlayKind: String, Sendable { case track, playlist }
 
     /// Schritt-für-Schritt-Protokoll (Konsole), um Wiedergabeprobleme auf dem Gerät nachzuvollziehen.
     static func log(_ s: String) { print("[OSKAR.Spotify] \(s)"); fflush(stdout) }
 
     @discardableResult
-    static func play(query: String) async -> String {
+    static func play(query: String, kind: PlayKind = .track) async -> String {
         log("play(\"\(query)\") – eingeloggt: \(SpotifyAuth.shared.isLoggedIn), Client-ID gesetzt: \(!Keychain.get("spotifyClientId").isEmpty)")
         if SpotifyAuth.shared.isLoggedIn {
             do {
-                let r = try await playViaAPI(query)
+                let r = try await playViaAPI(query, kind: kind)
             MusicVisualizer.shared.songStarted()
             return r
             } catch {
@@ -80,9 +86,11 @@ enum SpotifyService {
 
     // MARK: - Web-API-Wiedergabe
 
-    private static func playViaAPI(_ query: String) async throws -> String {
+    private static func playViaAPI(_ query: String, kind: PlayKind = .track) async throws -> String {
         let token = try await SpotifyAuth.shared.token()
-        guard let track = try await search(query, token: token) else { throw err("Kein Song zu „\(query)“ gefunden.") }
+        guard let track = try await resolve(query, kind: kind, token: token) else {
+            throw err(kind == .playlist ? "Keine Playlist zu „\(query)“ gefunden." : "Kein Song zu „\(query)“ gefunden.")
+        }
         log("Track: \(track.name) – \(track.artist) (\(track.uri))")
 
         #if os(iOS)
@@ -101,12 +109,23 @@ enum SpotifyService {
             woke = true
         }
 
-        var status = try await putPlay(track, device: device, token: token, attempts: woke ? 3 : 1)
+        // Beim Wecken startet Spotify den Song bereits selbst (App Remote / Link). Dann NICHT noch einmal
+        // „play“ senden – das würde den Song nach einer Sekunde von vorn beginnen lassen.
+        var status: Int
+        if woke, try await startedByWake(track, token: token) {
+            status = 204
+        } else {
+            status = try await putPlay(track, device: device, token: token, attempts: woke ? 3 : 1)
+        }
         if !(200..<300).contains(status) && status != 403 && !woke {
             // Spotify listet das Gerät oft noch, obwohl die App längst beendet ist → jetzt wecken.
             log("Gerät reagiert nicht (veraltet) – Spotify wecken")
             device = try await wake(track, token: token) ?? device
-            status = try await putPlay(track, device: device, token: token, attempts: 3)
+            if try await startedByWake(track, token: token) {
+                status = 204
+            } else {
+                status = try await putPlay(track, device: device, token: token, attempts: 3)
+            }
         }
         guard (200..<300).contains(status) else {
             switch status {
@@ -126,7 +145,53 @@ enum SpotifyService {
             let resume = try await request(c.url!, method: "PUT", token: token, body: [:])
             log("Fortsetzen → \(resume.status)")
         }
+        if track.isContext { return "Spiele „\(track.name)“\(track.artist.isEmpty ? "" : " von \(track.artist)")." }
         return "Spiele „\(track.name)“ von \(track.artist)."
+    }
+
+    /// Spotify-Link oder -URI („open.spotify.com/playlist/…“, „spotify:track:…“) in eine URI umwandeln.
+    static func spotifyURI(from s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("spotify:"), t.split(separator: ":").count >= 3 { return t }
+        guard let r = t.range(of: #"open\.spotify\.com/(?:intl-[a-z]+/)?(track|playlist|album)/([A-Za-z0-9]+)"#, options: .regularExpression) else { return nil }
+        let parts = t[r].split(separator: "/")
+        return "spotify:\(parts[parts.count - 2]):\(parts[parts.count - 1])"
+    }
+
+    /// Was soll gespielt werden? Link → genau das; Playlist → Playlist-Suche; sonst Songsuche.
+    private static func resolve(_ query: String, kind: PlayKind, token: String) async throws -> Track? {
+        if let uri = spotifyURI(from: query) {
+            let p = uri.split(separator: ":"); let type = String(p[1]), id = String(p[2])
+            if type == "track" {
+                let (data, _) = try await request(URL(string: "https://api.spotify.com/v1/tracks/\(id)")!, token: token)
+                let j = try JSON.parse(data)
+                return Track(uri: uri, name: j["name"]?.string ?? "Song",
+                             artist: (j["artists"]?.array ?? []).compactMap { $0["name"]?.string }.joined(separator: ", "),
+                             album: j["album"]?["uri"]?.string)
+            }
+            let (data, _) = try await request(URL(string: "https://api.spotify.com/v1/\(type)s/\(id)")!, token: token)
+            let j = try? JSON.parse(data)
+            return Track(uri: uri, name: j?["name"]?.string ?? (type == "album" ? "Album" : "Playlist"),
+                         artist: j?["owner"]?["display_name"]?.string ?? (j?["artists"]?.array ?? []).compactMap { $0["name"]?.string }.joined(separator: ", "),
+                         isContext: true)
+        }
+        if kind == .playlist {
+            var c = URLComponents(string: "https://api.spotify.com/v1/search")!
+            c.queryItems = [.init(name: "q", value: query), .init(name: "type", value: "playlist"), .init(name: "limit", value: "10"),
+                            .init(name: "market", value: Locale.current.region?.identifier ?? "DE")]
+            let (data, _) = try await request(c.url!, token: token)
+            // Spotify liefert hier teils null-Einträge
+            let items = (try JSON.parse(data)["playlists"]?["items"]?.array ?? []).compactMap { item -> Track? in
+                guard let uri = item["uri"]?.string else { return nil }
+                return Track(uri: uri, name: item["name"]?.string ?? "Playlist",
+                             artist: item["owner"]?["display_name"]?.string ?? "", isContext: true)
+            }
+            let wanted = words(query)
+            let best = items.max { words($0.name).intersection(wanted).count < words($1.name).intersection(wanted).count } ?? items.first
+            if let best { log("Playlist „\(query)“ → \(best.name) (\(best.uri))") }
+            return best
+        }
+        return try await search(query, token: token)
     }
 
     /// Spotify-App wecken, ohne dass der Nutzer OSKAR verlassen muss, und auf das Gerät warten.
@@ -185,16 +250,31 @@ enum SpotifyService {
     }
 
     /// Läuft genau dieser Song gerade?
+    /// Nach dem Wecken bis zu 3 s abwarten, ob Spotify den Song schon selbst gestartet hat.
+    private static func startedByWake(_ track: Track, token: String) async throws -> Bool {
+        #if os(iOS) && canImport(SpotifyiOS)
+        for i in 0..<7 {
+            if try await isPlaying(track, token: token) { return true }
+            if i < 6 { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        return false
+        #else
+        return try await isPlaying(track, token: token)
+        #endif
+    }
+
     private static func isPlaying(_ track: Track, token: String, quiet: Bool = false) async throws -> Bool {
         let s = try await request(URL(string: "https://api.spotify.com/v1/me/player")!, token: token)
         guard let j = try? JSON.parse(s.data) else { return false }
-        let ok = j["is_playing"]?.bool == true && j["item"]?["uri"]?.string == track.uri
+        let current = track.isContext ? j["context"]?["uri"]?.string : j["item"]?["uri"]?.string
+        let ok = j["is_playing"]?.bool == true && current == track.uri
         if ok && !quiet { log("Song läuft bereits") }
         return ok
     }
 
     /// Song im Kontext seines Albums starten – so gibt es danach einen „nächsten Song“ statt Stille.
     private static func playBody(_ track: Track) -> [String: JSON] {
+        if track.isContext { return ["context_uri": .string(track.uri)] }
         guard let album = track.album else { return ["uris": [.string(track.uri)]] }
         return ["context_uri": .string(album), "offset": ["uri": .string(track.uri)]]
     }

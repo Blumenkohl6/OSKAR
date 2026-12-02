@@ -36,6 +36,25 @@ enum ToolBox {
             tool("music_control", "Steuert die laufende Spotify-Wiedergabe: pausieren, fortsetzen, nächster/vorheriger Song, Lautstärke.",
                  ["action": str("Eins von: pause, resume, next, previous, volume"),
                   "volume": num("Nur bei action=volume: Lautstärke 0–100")], required: ["action"]),
+            tool("remember_fact", "Merkt sich dauerhaft etwas über den Nutzer (Menschen, Arbeit, Vorlieben, Gewohnheiten, Gesundheit). Nur für bleibende Fakten – einmalige Aufgaben mit Zeitpunkt sind Erinnerungen (create_reminder).",
+                 ["text": str("Kurzer Satz aus Sicht des Nutzers, z. B. 'Ich bin Vegetarier' oder 'Meine Schwester heißt Anna'"),
+                  "topic": str("Optional: alltag, arbeit, menschen, zuhause, vorlieben oder gesundheit")], required: ["text"]),
+            tool("forget_fact", "Löscht eine gemerkte Notiz über den Nutzer.",
+                 ["text": str("Worum es ging, z. B. 'Vegetarier'")], required: ["text"]),
+            tool("manage_alarms", "Verwaltet OSKARs Morning-Briefing-Wecker: auflisten, stellen, ein-/ausschalten, löschen, SafeWake an/aus, laufende Nachwecker stoppen. 'change' ändert einzeln nur die übergebenen Felder (Uhrzeit, Wiederholung, Datum, Bezeichnung). Vor Änderungen ohne Uhrzeitangabe erst 'list'.",
+                 ["action": str("Eins von: list, set, change, enable, disable, delete, safewake_on, safewake_off, stop_followups"),
+                  "time": str("Uhrzeit des Weckers HH:mm (bei set die neue Weckzeit, sonst zum Finden des Weckers)"),
+                  "repeat": str("Optional: einmalig, täglich, werktags, wochenende oder Tage wie 'mo,mi,fr'"),
+                  "date": str("Optional bei einmalig: yyyy-MM-dd, 'heute' oder 'morgen'"),
+                  "label": str("Optional: Bezeichnung/Beschreibung (bei set oder change; '-' entfernt sie)"),
+                  "new_time": str("Nur bei change: neue Uhrzeit HH:mm")], required: ["action"]),
+            tool("browser", "OSKARs eigener Webbrowser für Informationen aus dem Internet und Aufgaben auf Webseiten. Ablauf: 'search' (Websuche) oder 'open' (URL) → Ergebnis lesen → mit 'click'/'type' über die Element-Nummern [n] weiter. Kaufen, Bezahlen und Absenden bestätigt der Nutzer selbst in der App; Passwörter gibst du nie ein ('show' öffnet den Browser für den Nutzer).",
+                 ["action": str("Eins von: search, open, read, click, type, back, show"),
+                  "url": str("Bei open: Adresse"),
+                  "query": str("Bei search: Suchbegriff"),
+                  "target": str("Bei click/type: Element-Nummer aus der letzten Seitenbeschreibung (z. B. '7') oder sichtbarer Text"),
+                  "text": str("Bei type: einzutragender Text"),
+                  "submit": bool("Bei type: danach abschicken (Enter)")], required: ["action"]),
             tool("open_url", "Öffnet eine URL oder ein App-URL-Schema (z. B. maps://, mailto:).",
                  ["url": str("Vollständige URL")], required: ["url"]),
         ]
@@ -71,12 +90,21 @@ enum ToolBox {
         case "get_travel_time": return "Berechne Fahrzeit …"
         case "play_music": return "Starte Musik …"
         case "music_control": return "Steuere Musik …"
+        case "remember_fact": return "Merke es mir …"
+        case "forget_fact": return "Vergesse es …"
+        case "manage_alarms": return "Kümmere mich um den Wecker …"
+        case "browser": return "Schaue im Internet nach …"
         case "mac_screenshot": return "Schaue auf den Bildschirm …"
         default: return name.hasPrefix("mac_") ? "Bediene den Mac …" : "Arbeite …"
         }
     }
 
+    /// Werkzeuge, die seit der letzten Nutzernachricht aufgerufen wurden (für die Behauptungs-Prüfung).
+    static var callsThisTurn: [String] = []
+
     static func run(_ name: String, input: JSON) async -> ToolOutput {
+        SpotifyService.log("Werkzeug \(name): \(input.prettyString.replacingOccurrences(of: "\n", with: " "))")
+        callsThisTurn.append(name)
         do {
             switch name {
             case "get_calendar_events":
@@ -105,6 +133,22 @@ enum ToolBox {
                 return .text(await SpotifyService.play(query: input["query"]?.string ?? ""))
             case "music_control":
                 return .text(await SpotifyService.control(input["action"]?.string ?? "", volume: input["volume"]?.int))
+            case "remember_fact":
+                guard let text = input["text"]?.string, !text.isEmpty else { return .error("Kein Text.") }
+                let f = Memory.remember(text, topic: input["topic"]?.string.flatMap { Fact.Topic(rawValue: $0.lowercased()) })
+                return .text("Gemerkt unter \(f.topic.label): \(f.text)")
+            case "forget_fact":
+                return Memory.forget(input["text"]?.string ?? "").map { .text("Vergessen: \($0.text)") } ?? .error("Keine passende Notiz gefunden.")
+            case "browser":
+                let r = await OskarBrowser.shared.run(action: input["action"]?.string ?? "", url: input["url"]?.string,
+                                                      query: input["query"]?.string, target: input["target"]?.string ?? input["target"]?.int.map(String.init),
+                                                      text: input["text"]?.string, submit: input["submit"]?.bool ?? false)
+                return r.hasPrefix("Fehler") ? .error(r) : .text(r)
+            case "manage_alarms":
+                let r = await AlarmControl.run(action: input["action"]?.string ?? "", time: input["time"]?.string,
+                                               repeatRule: input["repeat"]?.string, date: input["date"]?.string,
+                                               label: input["label"]?.string, newTime: input["new_time"]?.string)
+                return r.hasPrefix("Fehler") ? .error(r) : .text(r)
             case "open_url":
                 guard let s = input["url"]?.string, let url = URL(string: s) else { return .error("Ungültige URL.") }
                 #if os(iOS)
