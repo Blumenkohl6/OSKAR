@@ -5,6 +5,8 @@ struct RootView: View {
     @State private var input = ""
     @State private var showSettings = false
     @State private var showSafeWake = false
+    /// Textfeld ist standardmäßig versteckt – nach oben wischen zeigt es, nach unten wischen versteckt es.
+    @State private var showInput = false
     @FocusState private var inputFocused: Bool
 
     private let accent = Color(red: 0.35, green: 0.65, blue: 1)
@@ -13,7 +15,10 @@ struct RootView: View {
         ZStack {
             SwarmView()
                 .ignoresSafeArea()
-                .onTapGesture { model.listenOnce() }
+                // Chat offen → Schwarm tritt weichgezeichnet in den Hintergrund
+                .blur(radius: showInput ? 14 : 0)
+                .opacity(showInput ? 0.7 : 1)
+                .onTapGesture { model.tapToTalk() }
                 #if DEBUG
                 // Debug: langer Druck schaltet die Schwarm-Modi durch (zum Begutachten ohne Modell).
                 .onLongPressGesture {
@@ -28,7 +33,12 @@ struct RootView: View {
                 topBar
                 Spacer()
                 transcript
-                inputBar
+                if showInput {
+                    inputBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    swipeHint
+                }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
@@ -36,6 +46,31 @@ struct RootView: View {
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showSafeWake) { SafeWakeView() }
         .onAppear { if model.needsSetup { showSettings = true } }
+        .contentShape(Rectangle())
+        .simultaneousGesture(swipe) // überall auf dem Bildschirm wischbar
+        .animation(.spring(duration: 0.35), value: showInput)
+    }
+
+    /// Hoch wischen → Textfeld zeigen, runter wischen → verstecken.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 30)
+            .onEnded { v in
+                let dy = v.translation.height
+                guard abs(dy) > abs(v.translation.width) else { return }
+                if dy < -40 { showInput = true; inputFocused = true }
+                if dy > 40 { inputFocused = false; showInput = false }
+            }
+    }
+
+    private var swipeHint: some View {
+        Capsule()
+            .fill(.white.opacity(0.18))
+            .frame(width: 44, height: 5)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+            .accessibilityLabel("Nach oben wischen zum Tippen")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { showInput = true; inputFocused = true }
     }
 
     private var topBar: some View {
@@ -73,6 +108,8 @@ struct RootView: View {
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
             }
+            // Chat-Verlauf nur zusammen mit dem Textfeld (nach Hochwischen)
+            if showInput && !model.lines.isEmpty {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -82,13 +119,13 @@ struct RootView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 360)
                 .scrollIndicators(.hidden)
                 .onChange(of: model.lines) { _, l in
                     withAnimation { proxy.scrollTo(l.last?.id, anchor: .bottom) }
                 }
             }
-            .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .top, endPoint: .init(x: 0.5, y: 0.25)))
+            }
         }
         .frame(maxWidth: 640)
         .animation(.easeInOut(duration: 0.25), value: model.status)
@@ -97,7 +134,7 @@ struct RootView: View {
     private func bubble(_ line: ChatLine) -> some View {
         HStack {
             if line.role == .user { Spacer(minLength: 40) }
-            Text(line.text)
+            styled(line)
                 .font(line.role == .system ? .caption : .callout)
                 .foregroundStyle(line.role == .system ? .white.opacity(0.5) : .white.opacity(0.92))
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -105,6 +142,23 @@ struct RootView: View {
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .textSelection(.enabled)
             if line.role != .user { Spacer(minLength: 40) }
+        }
+    }
+
+    /// OSKAR-Antworten: Emotions-Tags werden als kleine farbige Markierung angezeigt statt als „[freude]“.
+    private func styled(_ line: ChatLine) -> Text {
+        guard line.role == .oskar else { return Text(line.text) }
+        let parsed = EmotionText(line.text)
+        guard !parsed.marks.isEmpty else { return Text(line.text) }
+        return parsed.segments.reduce(Text("")) { acc, seg in
+            var t = acc
+            if let e = seg.emotion {
+                let c = e.feel.tint
+                t = t + Text("◆ \(e.label) ")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(Color(red: Double(c.x) * 0.9, green: Double(c.y) * 0.9, blue: Double(c.z)))
+            }
+            return t + Text(seg.text)
         }
     }
 
@@ -120,10 +174,6 @@ struct RootView: View {
 
             if !input.isEmpty {
                 circleButton("arrow.up", filled: true, label: "Senden", action: submit)
-            } else {
-                circleButton("mic.fill", filled: false, label: "Einmal sprechen") { model.listenOnce() }
-                circleButton(model.voiceMode ? "waveform.circle.fill" : "waveform", filled: model.voiceMode,
-                             label: "Sprachmodus") { model.toggleVoiceMode() }
             }
         }
         .frame(maxWidth: 640)
@@ -142,6 +192,7 @@ struct RootView: View {
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle()) // ganze 44×44-Fläche tippbar, nicht nur die Symbol-Linien
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -154,6 +205,7 @@ struct RootView: View {
                 .foregroundStyle(filled ? .black : .white)
                 .frame(width: 44, height: 44)
                 .background(filled ? accent : .white.opacity(0.1), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

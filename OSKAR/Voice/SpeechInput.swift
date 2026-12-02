@@ -37,7 +37,10 @@ final class SpeechInput {
         cancel()
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
+        // duckOthers: laufende Musik wird beim Zuhören nur leiser (bessere Erkennung), nie pausiert.
+        // allowBluetoothA2DP: sonst schaltet iOS die Ausgabe von Bluetooth-Kopfhörern weg – Spotify pausiert dann.
+        try session.setCategory(.playAndRecord, mode: .measurement,
+                                options: [.duckOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         #endif
 
@@ -114,6 +117,12 @@ final class SpeechInput {
         request = nil
         task = nil
         if SwarmSignal.shared.mode == .listening { SwarmSignal.shared.mode = .idle }
+        #if os(iOS)
+        // Audio wieder freigeben (andere Apps bekommen ihre normale Lautstärke zurück)
+        if !SpeechOutput.shared.isSpeaking {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #endif
     }
 
     nonisolated private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {

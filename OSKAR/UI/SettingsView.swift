@@ -5,11 +5,13 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var apiKey = Keychain.get("anthropicKey")
     @State private var spotifyId = Keychain.get("spotifyClientId")
-    @State private var spotifySecret = Keychain.get("spotifyClientSecret")
     @State private var name = Prefs.userName
+    @State private var hasBirthday = Prefs.birthday != nil
+    @State private var birthday = Prefs.birthday ?? Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1))!
     @State private var language = Prefs.language
     @State private var modelID = Prefs.model
     @State private var computerControl = Prefs.computerControl
+    @State private var musicVisualizer = Prefs.musicVisualizer
     @State private var engine = Prefs.engine
     @State private var kitURL = Prefs.kitBaseURL
     @State private var kitKey = Keychain.get("kitToolboxKey")
@@ -17,6 +19,8 @@ struct SettingsView: View {
     @State private var kitTools = Prefs.kitToolsEnabled
     @State private var kitModels: [String] = []
     @State private var kitMessage = ""
+    @State private var spotifyLoggedIn = SpotifyAuth.shared.isLoggedIn
+    @State private var spotifyMessage = ""
 
     var body: some View {
         NavigationStack {
@@ -66,6 +70,10 @@ struct SettingsView: View {
 
                 Section("Persönlich") {
                     TextField("Dein Name", text: $name)
+                    Toggle("Geburtstag angeben", isOn: $hasBirthday)
+                    if hasBirthday {
+                        DatePicker("Geburtstag", selection: $birthday, displayedComponents: .date)
+                    }
                     Picker("Sprache", selection: $language) {
                         Text("Deutsch").tag("de-DE")
                         Text("English").tag("en-US")
@@ -86,9 +94,21 @@ struct SettingsView: View {
 
                 Section {
                     TextField("Client-ID", text: $spotifyId)
-                    SecureField("Client-Secret", text: $spotifySecret)
+                        .autocorrectionDisabled()
+                    if spotifyLoggedIn {
+                        Label("Mit Spotify verbunden – Autoplay aktiv", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Button("Von Spotify abmelden", role: .destructive) {
+                            SpotifyAuth.shared.logout(); spotifyLoggedIn = false
+                        }
+                    } else {
+                        Button("Bei Spotify anmelden") { spotifyLogin() }
+                            .disabled(spotifyId.isEmpty)
+                    }
+                    if !spotifyMessage.isEmpty { Text(spotifyMessage).font(.footnote).foregroundStyle(.secondary) }
+                    Toggle("Schwarm bewegt sich zur Song-Stimmung", isOn: $musicVisualizer)
                 } header: { Text("Spotify") } footer: {
-                    Text("Optional. Mit einer App von developer.spotify.com findet OSKAR exakte Tracks und startet sie direkt.")
+                    Text("Für automatisches Abspielen (Spotify Premium): auf developer.spotify.com eine App anlegen, als Redirect-URI \(SpotifyAuth.redirectURI) eintragen, „Web API“ aktivieren, Client-ID hier einfügen und anmelden. Für die Song-Stimmung fragt OSKAR das eingestellte Modell einmal pro Song nach Titel und Interpret.")
                 }
 
                 #if os(macOS)
@@ -120,16 +140,30 @@ struct SettingsView: View {
     private func save() {
         Keychain.set("anthropicKey", apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.set("spotifyClientId", spotifyId.trimmingCharacters(in: .whitespacesAndNewlines))
-        Keychain.set("spotifyClientSecret", spotifySecret.trimmingCharacters(in: .whitespacesAndNewlines))
         Prefs.userName = name
+        Prefs.birthday = hasBirthday ? birthday : nil
         Prefs.language = language
         Prefs.model = modelID
         Prefs.computerControl = computerControl
+        Prefs.musicVisualizer = musicVisualizer
         Prefs.engine = engine
         Prefs.kitBaseURL = kitURL.trimmingCharacters(in: .whitespacesAndNewlines)
         Keychain.set("kitToolboxKey", kitKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Prefs.kitModel = kitModel.trimmingCharacters(in: .whitespacesAndNewlines)
         Prefs.kitToolsEnabled = kitTools
+    }
+
+    private func spotifyLogin() {
+        Keychain.set("spotifyClientId", spotifyId.trimmingCharacters(in: .whitespacesAndNewlines))
+        spotifyMessage = ""
+        Task {
+            do {
+                try await SpotifyAuth.shared.login()
+                spotifyLoggedIn = true
+            } catch {
+                spotifyMessage = error.localizedDescription
+            }
+        }
     }
 
     private func loadKitModels() {

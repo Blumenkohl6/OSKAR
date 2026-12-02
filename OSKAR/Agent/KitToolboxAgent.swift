@@ -30,7 +30,7 @@ final class KitToolboxAgent {
     func ask(_ text: String) async throws -> String {
         let checkpoint = history.count
         let f = DateFormatter(); f.locale = Locale(identifier: Prefs.language); f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
-        history.append(["role": "user", "content": .string("[Jetzt: \(f.string(from: Date()))]\n\(text)")])
+        history.append(["role": "user", "content": .string("[Jetzt: \(f.string(from: Date())); \(DayContext.line())]\n\(text)")])
         do {
             for _ in 0..<15 {
                 let message = try await complete()
@@ -108,6 +108,13 @@ final class KitToolboxAgent {
             throw agent.err("KI-Toolbox lieferte kein gültiges Briefing.")
         }
         return try JSONDecoder().decode(Briefing.self, from: Data(text[open...close].utf8))
+    }
+
+    /// Einfache Ein-Satz-Anfrage ohne Werkzeuge und Verlauf.
+    static func quick(_ prompt: String) async throws -> String {
+        let agent = KitToolboxAgent()
+        agent.history = [["role": "user", "content": .string(prompt)]]
+        return try await agent.complete(withTools: false)["content"]?.string ?? ""
     }
 
     /// Lädt die verfügbaren Modell-IDs (für die Auswahl in den Einstellungen).

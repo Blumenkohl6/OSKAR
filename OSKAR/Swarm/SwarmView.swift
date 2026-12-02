@@ -16,7 +16,7 @@ struct SwarmView: View {
 
                 // Pegel klingt von selbst ab (Wort-Impulse beim Sprechen)
                 signal.level *= Float(exp(-dt * 3))
-                engine.step(dt: dt, mode: signal.mode, level: signal.level)
+                engine.step(dt: dt, mode: signal.mode, level: signal.level, emotion: signal.currentEmotion, music: signal.musicMood)
                 draw(&ctx, size: size)
             } symbols: {
                 GlowSprite().tag(0)
@@ -29,8 +29,10 @@ struct SwarmView: View {
 
     private func draw(_ ctx: inout GraphicsContext, size: CGSize) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let scale = Float(min(size.width, size.height)) * 0.33
-        let t = Float(engine.time)
+        let scale = Float(min(size.width, size.height)) * 0.30
+        let t = Float(engine.cameraTime)
+        let feel = engine.feel
+        let tint = Color(red: Double(feel.tint.x), green: Double(feel.tint.y), blue: Double(feel.tint.z))
         let yaw = t * 0.07
         let pitch = 0.28 * sin(t * 0.05)
         let cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch)
@@ -40,17 +42,20 @@ struct SwarmView: View {
 
         // Zentraler Lichtkern
         let coreR = CGFloat(scale) * CGFloat(0.9 + engine.level * 0.4)
-        let coreAlpha = 0.18 + Double(think) * 0.12 + Double(engine.level) * 0.2
+        let coreAlpha = (0.18 + Double(think) * 0.12 + Double(engine.level) * 0.2) * Double(feel.bright)
+        let coreTint = Color(red: 0.33 * Double(feel.tint.x), green: 0.58 * Double(feel.tint.y), blue: Double(feel.tint.z))
         ctx.fill(Path(ellipseIn: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)),
-                 with: .radialGradient(Gradient(colors: [Color(red: 0.25, green: 0.55, blue: 1).opacity(coreAlpha), .clear]),
+                 with: .radialGradient(Gradient(colors: [coreTint.opacity(coreAlpha), .clear]),
                                        center: center, startRadius: 0, endRadius: coreR))
 
         guard let sprite = ctx.resolveSymbol(id: 0) else { return }
-        ctx.blendMode = .plusLighter
 
-        // Farbe: Ruhe = Tiefblau, Sprechen = Cyan, Denken = leicht violett
+        // Farbe: Ruhe = Tiefblau, Sprechen = Cyan, Denken = leicht violett; Emotion färbt über den Filter
         let coreColor = Color(red: 0.75 + Double(think) * 0.1, green: 0.9 - Double(think) * 0.1, blue: 1)
 
+        ctx.drawLayer { ctx in
+        ctx.addFilter(.colorMultiply(tint))
+        ctx.blendMode = .plusLighter
         for p in engine.particles {
             // Kamera-Rotation
             let x1 = p.pos.x * cy - p.pos.z * sy
@@ -71,14 +76,15 @@ struct SwarmView: View {
             ctx.opacity = Double(min(1, b))
             ctx.fill(Path(ellipseIn: CGRect(x: sx - dot, y: syP - dot, width: dot * 2, height: dot * 2)), with: .color(coreColor))
         }
+        }
     }
 }
 
 private struct GlowSprite: View {
     var body: some View {
         Circle()
-            .fill(RadialGradient(colors: [Color(red: 0.45, green: 0.75, blue: 1).opacity(0.9),
-                                          Color(red: 0.1, green: 0.4, blue: 1).opacity(0.35),
+            .fill(RadialGradient(colors: [Color(red: 0.6, green: 0.8, blue: 1).opacity(0.9),
+                                          Color(red: 0.15, green: 0.43, blue: 1).opacity(0.35),
                                           .clear],
                                  center: .center, startRadius: 0, endRadius: 32))
             .frame(width: 64, height: 64)
