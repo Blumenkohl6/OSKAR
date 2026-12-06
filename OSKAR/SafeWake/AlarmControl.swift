@@ -101,7 +101,7 @@ enum AlarmControl {
     static func times(in t: String) -> [String] {
         let words = ["eins": 1, "ein": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sechs": 6, "sieben": 7, "acht": 8,
                      "neun": 9, "zehn": 10, "elf": 11, "zwölf": 12]
-        let p = #"halb (\p{L}+|\d{1,2})|viertel (nach|vor) (\p{L}+|\d{1,2})|\b\d{1,2}(?:[:.]\d{2}|\s*uhr\s*\d{1,2}\b)?|\b(?:um|auf|von|für) (eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b"#
+        let p = #"halb (\p{L}+|\d{1,2})|viertel (nach|vor) (\p{L}+|\d{1,2})|\b\d{1,2}(?:[:.]\d{2}|\s*uhr\s*\d{1,2}\b)?|\b(?:um|auf|von|für) (eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b|\b(?:eins|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)(?=[ -]uhr)"#
         guard let re = try? NSRegularExpression(pattern: p) else { return [] }
         let ns = t as NSString
         return re.matches(in: t, range: NSRange(location: 0, length: ns.length)).compactMap { m in
@@ -112,7 +112,7 @@ enum AlarmControl {
             if s.hasPrefix("halb"), let v = n(toks[1]) { h = (v + 23) % 24; mm = 30 }
             else if s.hasPrefix("viertel nach"), let v = n(toks[2]) { h = v; mm = 15 }
             else if s.hasPrefix("viertel vor"), let v = n(toks[2]) { h = (v + 23) % 24; mm = 45 }
-            else if let w = toks.last, words[w] != nil, toks.count == 2 { h = words[w] }
+            else if let w = toks.last, words[w] != nil, toks.count <= 2 { h = words[w] }
             else {
                 let d = s.components(separatedBy: CharacterSet.decimalDigits.inverted).filter { !$0.isEmpty }
                 h = Int(d[0]); mm = d.count > 1 ? Int(d[1]) ?? 0 : 0
@@ -400,7 +400,7 @@ enum AlarmControl {
 
     /// Die Spracherkennung schreibt „SafeWake“ gern als „Safe Wake“, „Save Wake“, „Safe-Wake“, „Seif Wake“ …
     static func normalizeSafeWake(_ t: String) -> String {
-        t.replacingOccurrences(of: #"\b(safe|save|seif|safe|sei?f|säf)\s*-?\s*(wake|weak|wäik|wejk|wake up)\b"#, with: "safewake",
+        t.replacingOccurrences(of: #"\b(safe|save|safes|saves|seif|sef|säf|sejf|seyf|safety)\s*-?\s*(wake|wakes|weak|wäik|weik|wejk|wake ?up|way|weg|weck|wek|weg's)\b"#, with: "safewake",
                                options: [.regularExpression, .caseInsensitive])
     }
 
