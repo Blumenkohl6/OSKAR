@@ -142,10 +142,20 @@ private struct AlarmRow: View {
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                if alarm.safeWake {
-                    HStack(spacing: 4) {
-                        Image(systemName: "figure.stand")
-                        Text("SafeWake")
+                if alarm.safeWake || alarm.briefing {
+                    HStack(spacing: 10) {
+                        if alarm.briefing {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sun.horizon.fill")
+                                Text("Briefing")
+                            }
+                        }
+                        if alarm.safeWake {
+                            HStack(spacing: 4) {
+                                Image(systemName: "figure.stand")
+                                Text("SafeWake")
+                            }
+                        }
                     }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(alarm.enabled ? glow : .secondary)
@@ -224,6 +234,15 @@ private struct AlarmEditor: View {
 
                 Section {
                     TextField("Bezeichnung (optional)", text: $alarm.label)
+                    Toggle(isOn: $alarm.briefing) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Morning Briefing")
+                                Text("Nach dem Wecker Briefing und Musik abspielen.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName: "sun.horizon.fill") }
+                    }
                     Toggle(isOn: $alarm.safeWake) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

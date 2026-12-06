@@ -10,7 +10,8 @@ enum AlarmControl {
 
     // MARK: Werkzeug
 
-    static func run(action: String, time: String?, repeatRule: String?, date: String?, label: String?, newTime: String?) async -> String {
+    static func run(action: String, time: String?, repeatRule: String?, date: String?, label: String?, newTime: String?,
+                    briefing: Bool? = nil) async -> String {
         #if os(iOS) && canImport(AlarmKit)
         guard #available(iOS 26.0, *) else { return "Wecker brauchen iOS 26." }
         let store = AlarmStore.shared
@@ -23,9 +24,13 @@ enum AlarmControl {
             // Ein konkretes Datum („morgen“) heißt immer einmalig – auch wenn ein Modell zusätzlich „täglich“ schickt
             if let d = parseDate(date) { a.days = []; a.date = d } else { a.days = parseDays(repeatRule ?? "") ?? [] }
             a.label = label ?? ""
+            // Morning Briefing nur, wenn ausdrücklich gewünscht
+            a.briefing = briefing ?? false
             await store.upsert(a)
             if !store.lastError.isEmpty { return "Fehler: \(store.lastError)" }
-            return "Wecker gestellt: \(a.timeText), \(a.repeatText)."
+            let msg = "Wecker gestellt: \(a.timeText), \(a.repeatText), \(a.briefing ? "mit" : "ohne") Briefing."
+            setThisTurn.append((a.timeText, msg))
+            return msg
         case "enable", "disable":
             let hits = find(time)
             guard !hits.isEmpty else { return notFound(time) }
@@ -36,6 +41,11 @@ enum AlarmControl {
             guard !hits.isEmpty else { return notFound(time) }
             for var a in hits { a.safeWake = action == "safewake_on"; await store.upsert(a) }
             return "SafeWake für \(hits.map(\.timeText).joined(separator: ", ")) \(action == "safewake_on" ? "an" : "aus")."
+        case "briefing_on", "briefing_off":
+            let hits = find(time)
+            guard !hits.isEmpty else { return notFound(time) }
+            for var a in hits { a.briefing = action == "briefing_on"; await store.upsert(a) }
+            return "Morning Briefing für \(hits.map(\.timeText).joined(separator: ", ")) \(action == "briefing_on" ? "an" : "aus")."
         case "change":
             // Nur die genannten Felder ändern, alles andere bleibt wie es ist
             guard var a = find(time).first else { return notFound(time) }
@@ -51,10 +61,13 @@ enum AlarmControl {
                 a.label = ["-", "keine", "ohne", "leer"].contains(clean.lowercased()) ? "" : clean
                 changed.append(a.label.isEmpty ? "ohne Bezeichnung" : "Bezeichnung „\(a.label)“")
             }
+            if let b = briefing { a.briefing = b; changed.append(b ? "mit Briefing" : "ohne Briefing") }
             guard !changed.isEmpty else { return "Fehler: Was soll am Wecker \(a.timeText) geändert werden?" }
             await store.upsert(a)
             if !store.lastError.isEmpty { return "Fehler: \(store.lastError)" }
-            return "Wecker geändert – \(changed.joined(separator: ", "))."
+            let msg = "Wecker geändert – \(changed.joined(separator: ", "))."
+            setThisTurn.append((a.timeText, msg))
+            return msg
         case "delete":
             let hits = find(time)
             guard !hits.isEmpty else { return notFound(time) }
@@ -75,6 +88,7 @@ enum AlarmControl {
         guard !all.isEmpty else { return "Keine Wecker gestellt." }
         return all.map { a in
             var s = "\(a.timeText), \(a.repeatText), \(a.enabled ? "an" : "aus")"
+            s += a.briefing ? ", mit Briefing" : ", ohne Briefing"
             if a.safeWake { s += ", SafeWake" }
             if !a.label.isEmpty { s += ", „\(a.label)“" }
             return s
@@ -129,6 +143,13 @@ enum AlarmControl {
             if has(#"\b(an|ein|aktivier\w*|einschalt\w*|mit|hinzu)\b"#) { return ("safewake_on", first, nil, nil, nil, nil) }
             return nil
         }
+        // „Briefing beim Wecker um 7 aus“, „Wecker um 7 ohne Musik“
+        if t.range(of: #"\b(briefing|morning briefing|morgenbriefing|musik)\b"#, options: .regularExpression) != nil {
+            if matchSet(raw) != nil { return nil } // neuer Wecker „mit/ohne Briefing“
+            if has(#"\b(aus|ab|deaktivier\w*|ausschalt\w*|weg|ohne|entfern\w*|kein\w*)\b"#) { return ("briefing_off", first, nil, nil, nil, nil) }
+            if has(#"\b(an|ein|aktivier\w*|einschalt\w*|mit|hinzu)\b"#) { return ("briefing_on", first, nil, nil, nil, nil) }
+            return nil
+        }
         // Bezeichnung: „Nenn den Wecker um 7 Frühschicht“, „Beschreibung vom Wecker um 7: Uni“
         if has(#"\b(nenn\w*|benenn\w*|bezeichnung|beschreibung|titel|namen?)\b"#) {
             var label: String?
@@ -163,7 +184,16 @@ enum AlarmControl {
 
     // MARK: Direktbefehl „Stell mir einen Wecker …“
 
-    struct SetRequest: Equatable { var time: String; var repeatRule: String; var date: String?; var safeWake: Bool }
+    struct SetRequest: Equatable { var time: String; var repeatRule: String; var date: String?; var safeWake: Bool; var briefing = false }
+
+    /// Briefing ausdrücklich gewünscht oder abgelehnt? „weck mich …“ heißt: aufwachen mit Briefing.
+    /// Sonst (Timer, „stell einen Wecker“) ohne.
+    static func wantsBriefing(_ t: String, timer: Bool) -> Bool {
+        if t.range(of: #"\b(ohne|kein\w*) (morning |morgen ?)?(briefing|musik|ansage)"#, options: .regularExpression) != nil { return false }
+        if t.range(of: #"\b(mit|und) (morning |morgen ?)?(briefing|musik)"#, options: .regularExpression) != nil { return true }
+        if timer { return false }
+        return t.range(of: #"\bweck\w* mich\b"#, options: .regularExpression) != nil
+    }
 
     /// Erkennt eindeutige Weckwünsche ohne Modell: „Stell mir einen Wecker für morgen um 9“, „Weck mich um halb sieben“,
     /// „Wecker um 6:30 werktags mit SafeWake“. Alles andere (ändern, löschen, unklar) geht ans Modell.
@@ -213,15 +243,116 @@ enum AlarmControl {
             else if t.contains("heute") { date = "heute" }
         }
         let safe = t.contains("safewake") || t.contains("safe wake")
-        return SetRequest(time: String(format: "%02d:%02d", hh, minute), repeatRule: rule, date: date, safeWake: safe)
+        return SetRequest(time: String(format: "%02d:%02d", hh, minute), repeatRule: rule, date: date, safeWake: safe,
+                          briefing: wantsBriefing(t, timer: false))
     }
 
     /// Führt einen erkannten Weckwunsch aus und liefert eine kurze Bestätigung.
     static func runSet(_ r: SetRequest) async -> String {
-        let result = await run(action: "set", time: r.time, repeatRule: r.repeatRule, date: r.date, label: nil, newTime: nil)
+        let result = await run(action: "set", time: r.time, repeatRule: r.repeatRule, date: r.date, label: nil, newTime: nil,
+                               briefing: r.briefing)
         if r.safeWake, !result.hasPrefix("Fehler") { _ = await run(action: "safewake_on", time: r.time, repeatRule: nil, date: nil, label: nil, newTime: nil) }
         return result.hasPrefix("Fehler") ? result.replacingOccurrences(of: "Fehler: ", with: "Das hat nicht geklappt: ")
             : result.replacingOccurrences(of: "Wecker gestellt: ", with: "Okay, Wecker gestellt: ") + (r.safeWake ? " Mit SafeWake." : "")
+    }
+
+    // MARK: Direktbefehl „Timer auf 8 Minuten“
+
+    struct TimerRequest: Equatable { var minutes: Int; var briefing = false }
+
+    /// Erkennt relative Zeitangaben: „Stell einen Timer auf 8 Minuten“, „Timer 1 Stunde 20“, „Weck mich in 20 Minuten“,
+    /// „Wecker in einer halben Stunde“. Die Uhrzeit rechnet OSKAR selbst aus – nicht das Modell.
+    static func matchTimer(_ raw: String) -> TimerRequest? {
+        let t = raw.lowercased()
+            .replacingOccurrences(of: "[,!?„“\"]", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let isTimer = t.range(of: #"\b(timer|countdown|kurzzeitwecker|eieruhr)\b"#, options: .regularExpression) != nil
+        let relativeAlarm = t.range(of: #"\b(weck\w*|wecker|erinner\w*|klingel\w*)\b.*\b(in|nach) (ein|einer|einem|\d|\p{L}+ (minute|stunde))"#,
+                                    options: .regularExpression) != nil
+        guard isTimer || relativeAlarm else { return nil }
+        // Löschen, stoppen, nachfragen … → Modell
+        if t.range(of: #"\b(lösch\w*|entfern\w*|stopp?\w*|beend\w*|abbrech\w*|aus|ausschalt\w*|deaktivier\w*|wie ?viel|wie lange|noch)\b"#,
+                   options: .regularExpression) != nil { return nil }
+        if mentionsFollowUp(t) { return nil }
+        guard let minutes = durationMinutes(in: t), (1...(24 * 60 - 1)).contains(minutes) else { return nil }
+        return TimerRequest(minutes: minutes, briefing: wantsBriefing(t, timer: isTimer))
+    }
+
+    /// Dauer in Minuten aus „8 minuten“, „1 stunde 20“, „eineinhalb stunden“, „einer halben stunde“, „90 sekunden“.
+    static func durationMinutes(in t: String) -> Int? {
+        let words = ["ein": 1, "eine": 1, "einen": 1, "einer": 1, "einem": 1, "eins": 1, "zwei": 2, "drei": 3, "vier": 4,
+                     "fünf": 5, "sechs": 6, "sieben": 7, "acht": 8, "neun": 9, "zehn": 10, "elf": 11, "zwölf": 12,
+                     "dreizehn": 13, "vierzehn": 14, "fünfzehn": 15, "sechzehn": 16, "siebzehn": 17, "achtzehn": 18,
+                     "neunzehn": 19, "zwanzig": 20, "fünfundzwanzig": 25, "dreißig": 30, "vierzig": 40,
+                     "fünfundvierzig": 45, "fünfzig": 50, "sechzig": 60, "neunzig": 90]
+        func num(_ s: Substring) -> Int? { Int(s) ?? words[String(s)] }
+        func first(_ p: String) -> [Substring]? {
+            guard let r = t.range(of: p, options: .regularExpression) else { return nil }
+            return t[r].split(separator: " ")
+        }
+        var total = 0.0, found = false
+        if t.range(of: #"\b(eineinhalb|anderthalb) stunden?\b"#, options: .regularExpression) != nil { total += 90; found = true }
+        else if t.range(of: #"\bhalbe?n? stunde\b"#, options: .regularExpression) != nil { total += 30; found = true }
+        else if t.range(of: #"\bdreiviertel ?stunde\b"#, options: .regularExpression) != nil { total += 45; found = true }
+        else if t.range(of: #"\bviertel ?stunde\b"#, options: .regularExpression) != nil { total += 15; found = true }
+        else if let p = first(#"\b(\d+|\p{L}+) (stunden?|std)\b"#), let n = num(p[0]) {
+            total += Double(n) * 60; found = true
+            // „1 Stunde 20“ ohne „Minuten“
+            if let r = t.range(of: #"\b(stunden?|std) (und )?(\d+|\p{L}+)$"#, options: .regularExpression),
+               let m = t[r].split(separator: " ").last.flatMap(num) { return Int(total) + m }
+        }
+        if let p = first(#"\b(\d+|\p{L}+) (minuten?|min)\b"#), let n = num(p[0]) { total += Double(n); found = true }
+        if let p = first(#"\b(\d+|\p{L}+) (sekunden?|sek)\b"#), let n = num(p[0]) { total += Double(n) / 60; found = true }
+        // „Timer auf 8“ ohne Einheit → Minuten
+        if !found, t.range(of: #"\b(timer|countdown)\b"#, options: .regularExpression) != nil,
+           let p = first(#"\b(auf|für|von) (\d+|\p{L}+)$"#), let n = num(p[1]) { total = Double(n); found = true }
+        guard found else { return nil }
+        return max(1, Int(total.rounded()))
+    }
+
+    static func durationText(_ minutes: Int) -> String {
+        let h = minutes / 60, m = minutes % 60
+        var parts: [String] = []
+        if h > 0 { parts.append(h == 1 ? "einer Stunde" : "\(h) Stunden") }
+        if m > 0 { parts.append(m == 1 ? "einer Minute" : "\(m) Minuten") }
+        return parts.joined(separator: " und ")
+    }
+
+    /// Stellt einen einmaligen Wecker auf jetzt + Dauer (auf die volle Minute gerundet) und sagt die selbst
+    /// berechnete Uhrzeit an.
+    static func runTimer(_ r: TimerRequest, now: Date = Date()) async -> String {
+        let cal = Calendar.current
+        let raw = now.addingTimeInterval(Double(r.minutes) * 60)
+        // Auf die nächstgelegene volle Minute, aber nie in der Vergangenheit
+        var target = cal.date(bySetting: .second, value: 0, of: raw) ?? raw
+        if target > raw { target = cal.date(byAdding: .minute, value: -1, to: target) ?? target }
+        if raw.timeIntervalSince(target) >= 30 { target = cal.date(byAdding: .minute, value: 1, to: target) ?? target }
+        let c = cal.dateComponents([.hour, .minute], from: target)
+        let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        let date = cal.isDate(target, inSameDayAs: now) ? "heute" : "morgen"
+        let label = "Timer \(r.minutes) Min."
+        let result = await run(action: "set", time: time, repeatRule: nil, date: date, label: label, newTime: nil, briefing: r.briefing)
+        if result.hasPrefix("Fehler") { return confirm(result) }
+        return "Okay, \(r.briefing ? "Wecker" : "Timer") gestellt: in \(durationText(r.minutes)), also um \(time) Uhr\(date == "morgen" ? " morgen früh" : "")\(r.briefing ? ", mit Briefing" : "")."
+    }
+
+    // MARK: Modell-Antworten absichern
+
+    /// Was das Werkzeug in diesem Zug tatsächlich gestellt oder geändert hat (Uhrzeit + Bestätigung).
+    static var setThisTurn: [(time: String, confirmation: String)] = []
+
+    /// Nennt die Modell-Antwort eine Uhrzeit, die gar nicht gestellt wurde (z. B. verrechnet bei „Timer auf 8 Minuten“)?
+    /// Dann die Bestätigung des Werkzeugs ansagen statt der Antwort des Modells.
+    static func checkedAnswer(_ answer: String) -> String {
+        guard !setThisTurn.isEmpty else { return answer }
+        // Dauern („8 Minuten“, „1 Stunde“) sind keine Uhrzeiten
+        let plain = answer.lowercased().replacingOccurrences(
+            of: #"\b(\d+|\p{L}+) (minuten?|min|stunden?|std|sekunden?)\b"#, with: " ", options: .regularExpression)
+        let said = Set(times(in: plain))
+        guard !said.isEmpty, !said.isSubset(of: Set(setThisTurn.map(\.time))) else { return answer }
+        SpotifyService.log("Wecker-Antwort nennt \(said.sorted()), gestellt ist \(setThisTurn.map(\.time)) – sage Werkzeug-Bestätigung an")
+        return "Okay. " + setThisTurn.map(\.confirmation).joined(separator: " ")
     }
 
     // MARK: Nachwecker
@@ -278,6 +409,15 @@ enum AlarmControl {
     }
 
     // MARK: Parsen
+
+    /// „ja“/„nein“/true/false vom Modell. Unbekannt → nil.
+    static func parseBool(_ j: JSON?) -> Bool? {
+        if let b = j?.bool { return b }
+        guard let s = j?.string?.lowercased().trimmingCharacters(in: .whitespaces) else { return nil }
+        if ["ja", "yes", "true", "an", "mit", "1"].contains(s) { return true }
+        if ["nein", "no", "false", "aus", "ohne", "0"].contains(s) { return false }
+        return nil
+    }
 
     static func parseTime(_ s: String) -> (Int, Int)? {
         let parts = s.trimmingCharacters(in: .whitespaces).lowercased()

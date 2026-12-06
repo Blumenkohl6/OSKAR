@@ -71,6 +71,8 @@ struct WakeAlarm: Codable, Identifiable, Equatable {
     var label = ""
     var enabled = true
     var safeWake = false
+    /// Beim Beenden Morning Briefing mit Musik starten. Neue Wecker standardmäßig ohne.
+    var briefing = false
 
     var isOnce: Bool { days.isEmpty }
 
@@ -120,6 +122,22 @@ struct WakeAlarm: Codable, Identifiable, Equatable {
     }
 }
 
+extension WakeAlarm {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 7
+        minute = try c.decodeIfPresent(Int.self, forKey: .minute) ?? 0
+        days = try c.decodeIfPresent([Int].self, forKey: .days) ?? [1, 2, 3, 4, 5]
+        date = try c.decodeIfPresent(Date.self, forKey: .date)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        safeWake = try c.decodeIfPresent(Bool.self, forKey: .safeWake) ?? false
+        // Wecker von vor dieser Einstellung hatten immer ein Briefing
+        briefing = try c.decodeIfPresent(Bool.self, forKey: .briefing) ?? true
+    }
+}
+
 /// Alle Wecker – gespeichert in UserDefaults und mit AlarmKit abgeglichen.
 @Observable
 @MainActor
@@ -147,7 +165,7 @@ final class AlarmStore {
             let days = (d.string(forKey: "wakeDays") ?? "mon,tue,wed,thu,fri").split(separator: ",").compactMap { map[String($0)] }
             alarms = [WakeAlarm(id: old, hour: d.object(forKey: "wakeHour") as? Int ?? 7,
                                 minute: d.object(forKey: "wakeMinute") as? Int ?? 0, days: days,
-                                safeWake: d.bool(forKey: "safeWakeEnabled"))]
+                                safeWake: d.bool(forKey: "safeWakeEnabled"), briefing: true)]
             d.removeObject(forKey: "safeWakeAlarmID")
             save()
         }

@@ -213,6 +213,13 @@ final class AppModel {
             if speak { await SpeechOutput.shared.speak(reply) }
             return reply
         }
+        // „Timer auf 8 Minuten“ / „Weck mich in 20 Minuten“ – Uhrzeit selbst ausrechnen, nicht vom Modell
+        if let req = AlarmControl.matchTimer(text) {
+            let reply = await AlarmControl.runTimer(req)
+            lines.append(.init(role: .oskar, text: reply))
+            if speak { await SpeechOutput.shared.speak(reply) }
+            return reply
+        }
         // Eindeutige Änderungen an Weckern direkt ausführen („SafeWake beim Wecker um 7 aus“, „nenn ihn Frühschicht“ …)
         if let e = AlarmControl.matchEdit(text) {
             let reply = AlarmControl.confirm(await AlarmControl.run(action: e.action, time: e.time, repeatRule: e.repeatRule,
@@ -257,6 +264,7 @@ final class AppModel {
         defer { isBusy = false; status = "" }
         do {
             ToolBox.callsThisTurn = []
+            AlarmControl.setThisTurn = []
             var answer = try await agent.ask(text)
             // Behauptet das Modell, einen Wecker bearbeitet zu haben, ohne das Werkzeug zu benutzen? Dann nachhaken.
             let aboutAlarm = text.lowercased().contains("wecker") || text.lowercased().contains("weck mich")
@@ -267,6 +275,8 @@ final class AppModel {
                     answer = "Das hat leider nicht geklappt – ich konnte den Wecker nicht bearbeiten. Du findest alle Wecker im Morning Briefing."
                 }
             }
+            // Nennt das Modell eine andere Uhrzeit als die tatsächlich gestellte? Dann die echte ansagen.
+            answer = AlarmControl.checkedAnswer(answer)
             backendLabel = agent.lastBackend?.rawValue ?? ""
             // Reine Aktion erledigt → kein Kommentar, nichts vorlesen
             if answer.contains(Emotion.silentMarker) {

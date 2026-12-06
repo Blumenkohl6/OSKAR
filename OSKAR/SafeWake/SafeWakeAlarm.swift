@@ -48,7 +48,7 @@ struct OskarShortcuts: AppShortcutsProvider {
 }
 
 #if os(iOS) && canImport(AlarmKit)
-/// Wird ausgeführt, wenn ein Wecker mit „Briefing“ beendet wird.
+/// Wird ausgeführt, wenn ein Wecker beendet wird – startet das Briefing nur, wenn es für den Wecker eingeschaltet ist.
 /// Öffnet die App bewusst NICHT – sonst müsste das Gerät erst entsperrt werden. Briefing und Song laufen
 /// im Hintergrund direkt auf dem Sperrbildschirm.
 /// (Name bleibt aus Kompatibilität mit bereits gestellten Weckern „SafeWakeAlarmIntent“.)
@@ -67,10 +67,16 @@ struct SafeWakeAlarmIntent: LiveActivityIntent {
         // Zeit für das Erstellen des Briefings sichern; danach hält die Sprachausgabe die App wach.
         let bg = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
         // SafeWake – nur wenn für diesen Wecker eingeschaltet. Frist ab dem ersten Klingeln.
-        if let id = UUID(uuidString: alarmID), let alarm = AlarmStore.shared.alarm(id: id) {
+        let alarm = UUID(uuidString: alarmID).flatMap { AlarmStore.shared.alarm(id: $0) }
+        if let alarm {
             if alarm.safeWake { WakeCheck.shared.begin(alarmTime: alarm.lastFire()) }
             // Einmaliger Wecker ist erledigt
             if alarm.isOnce { var a = alarm; a.enabled = false; await AlarmStore.shared.upsert(a) }
+        }
+        // Ohne Briefing (z. B. Timer): nur ausschalten, keine Ansage, keine Musik
+        guard alarm?.briefing ?? true else {
+            UIApplication.shared.endBackgroundTask(bg)
+            return .result()
         }
         Task { @MainActor in
             do { try await SafeWakeRunner.run() } catch { SpotifyService.log("Morning Briefing im Hintergrund: \(error.localizedDescription)") }
@@ -110,9 +116,10 @@ enum MorningAlarmScheduler {
             schedule = .relative(.init(time: .init(hour: a.hour, minute: a.minute),
                                        repeats: .weekly(a.days.sorted().map { all[$0 - 1] })))
         }
-        let stop = AlarmButton(text: "Briefing", textColor: .white, systemImageName: "sun.horizon.fill")
+        let stop = a.briefing ? AlarmButton(text: "Briefing", textColor: .white, systemImageName: "sun.horizon.fill")
+            : AlarmButton(text: "Stopp", textColor: .white, systemImageName: "stop.fill")
         let snooze = AlarmButton(text: "Schlummern", textColor: .white, systemImageName: "zzz")
-        let title = a.label.isEmpty ? "Guten Morgen – OSKAR" : a.label
+        let title = !a.label.isEmpty ? a.label : a.briefing ? "Guten Morgen – OSKAR" : "Wecker – OSKAR"
         let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title),
                                             stopButton: stop, secondaryButton: snooze, secondaryButtonBehavior: .countdown)
         let attributes = AlarmAttributes<SafeWakeMetadata>(presentation: AlarmPresentation(alert: alert),

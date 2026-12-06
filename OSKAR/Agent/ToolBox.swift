@@ -41,13 +41,14 @@ enum ToolBox {
                   "topic": str("Optional: alltag, arbeit, menschen, zuhause, vorlieben oder gesundheit")], required: ["text"]),
             tool("forget_fact", "Löscht eine gemerkte Notiz über den Nutzer.",
                  ["text": str("Worum es ging, z. B. 'Vegetarier'")], required: ["text"]),
-            tool("manage_alarms", "Verwaltet OSKARs Morning-Briefing-Wecker: auflisten, stellen, ein-/ausschalten, löschen, SafeWake an/aus, laufende Nachwecker stoppen. 'change' ändert einzeln nur die übergebenen Felder (Uhrzeit, Wiederholung, Datum, Bezeichnung). Vor Änderungen ohne Uhrzeitangabe erst 'list'.",
-                 ["action": str("Eins von: list, set, change, enable, disable, delete, safewake_on, safewake_off, stop_followups"),
+            tool("manage_alarms", "Verwaltet OSKARs Wecker: auflisten, stellen, ein-/ausschalten, löschen, SafeWake an/aus, Morning Briefing an/aus, laufende Nachwecker stoppen. 'change' ändert einzeln nur die übergebenen Felder (Uhrzeit, Wiederholung, Datum, Bezeichnung, Briefing). Vor Änderungen ohne Uhrzeitangabe erst 'list'. Timer/Dauern rechnet die App selbst – nenne in der Antwort nur die Uhrzeit aus dem Werkzeug-Ergebnis.",
+                 ["action": str("Eins von: list, set, change, enable, disable, delete, safewake_on, safewake_off, briefing_on, briefing_off, stop_followups"),
                   "time": str("Uhrzeit des Weckers HH:mm (bei set die neue Weckzeit, sonst zum Finden des Weckers)"),
                   "repeat": str("Optional: einmalig, täglich, werktags, wochenende oder Tage wie 'mo,mi,fr'"),
                   "date": str("Optional bei einmalig: yyyy-MM-dd, 'heute' oder 'morgen'"),
                   "label": str("Optional: Bezeichnung/Beschreibung (bei set oder change; '-' entfernt sie)"),
-                  "new_time": str("Nur bei change: neue Uhrzeit HH:mm")], required: ["action"]),
+                  "new_time": str("Nur bei change: neue Uhrzeit HH:mm"),
+                  "briefing": str("Optional bei set/change: 'ja', wenn nach dem Wecker Morning Briefing mit Musik laufen soll (z. B. bei 'weck mich'), sonst 'nein'. Im Zweifel 'nein'.")], required: ["action"]),
             tool("browser", "OSKARs eigener Webbrowser für Informationen aus dem Internet und Aufgaben auf Webseiten. Ablauf: 'search' (Websuche) oder 'open' (URL) → Ergebnis lesen → mit 'click'/'type' über die Element-Nummern [n] weiter. Kaufen, Bezahlen und Absenden bestätigt der Nutzer selbst in der App; Passwörter gibst du nie ein ('show' öffnet den Browser für den Nutzer).",
                  ["action": str("Eins von: search, open, read, click, type, back, show"),
                   "url": str("Bei open: Adresse"),
@@ -174,7 +175,8 @@ enum ToolBox {
             case "manage_alarms":
                 let r = await AlarmControl.run(action: input["action"]?.string ?? "", time: input["time"]?.string,
                                                repeatRule: input["repeat"]?.string, date: input["date"]?.string,
-                                               label: input["label"]?.string, newTime: input["new_time"]?.string)
+                                               label: input["label"]?.string, newTime: input["new_time"]?.string,
+                                               briefing: AlarmControl.parseBool(input["briefing"]))
                 return r.hasPrefix("Fehler") ? .error(r) : .text(r)
             case "open_url":
                 guard let s = input["url"]?.string, let url = URL(string: s) else { return .error("Ungültige URL.") }
