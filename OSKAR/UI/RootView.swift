@@ -14,8 +14,11 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            // OSKARs Browser lebt unsichtbar hier, damit Seiten auch ohne Ansicht laufen
+            #if os(iOS)
+            // OSKARs Browser lebt auf iPhone/iPad unsichtbar hier, damit Seiten auch ohne Ansicht laufen.
+            // Auf dem Mac läuft er ohne Fenster – im Fenster würde AppKit ihm alle Klicks geben.
             HiddenBrowserSlot()
+            #endif
             SwarmView()
                 .ignoresSafeArea()
                 // Chat offen → Schwarm tritt weichgezeichnet in den Hintergrund
@@ -48,7 +51,14 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showSafeWake) { SafeWakeView() }
-        .sheet(isPresented: $browser.showSheet) { BrowserSheet() }
+        // Browser legt sich bildschirmfüllend über alles (kein Sheet)
+        .overlay {
+            if browser.showSheet {
+                BrowserOverlay()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: browser.showSheet)
         .alert("Erlauben?", isPresented: Binding(get: { browser.pendingConfirmation != nil },
                                                 set: { if !$0, browser.pendingConfirmation != nil { browser.answer(false) } })) {
             Button("Erlauben") { browser.answer(true) }
@@ -86,9 +96,8 @@ struct RootView: View {
     }
 
     private var topBar: some View {
-        HStack {
-            iconButton("sun.horizon", label: "Morning Briefing") { showSafeWake = true }
-            Spacer()
+        // Titel liegt unabhängig von den Knöpfen immer exakt in der Bildschirmmitte
+        ZStack {
             VStack(spacing: 2) {
                 Text("OSKAR")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
@@ -100,11 +109,14 @@ struct RootView: View {
                         .foregroundStyle(.white.opacity(0.4))
                 }
             }
-            Spacer()
-            if browser.used {
-                iconButton(browser.isLoading ? "globe.badge.chevron.backward" : "globe", label: "OSKAR-Browser") { browser.showSheet = true }
+            HStack {
+                iconButton("sun.horizon", label: "Morning Briefing") { showSafeWake = true }
+                Spacer()
+                if browser.used {
+                    iconButton(browser.isLoading ? "globe.badge.chevron.backward" : "globe", label: "OSKAR-Browser") { browser.showSheet = true }
+                }
+                iconButton("gearshape", label: "Einstellungen") { showSettings = true }
             }
-            iconButton("gearshape", label: "Einstellungen") { showSettings = true }
         }
         .padding(.top, 8)
     }

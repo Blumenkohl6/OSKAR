@@ -43,6 +43,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     /// sobald die Stimme die markierte Stelle erreicht.
     func speak(_ raw: String) async {
         stop()
+        // Wurde gerade eine andere App geöffnet: kurz warten, bis der Wechsel durch ist
+        await BackgroundSpeech.waitAfterSwitch()
         current = EmotionText(raw)
         let text = current.plain
         guard !text.isEmpty else { return }
@@ -104,7 +106,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             pending = next < parts.count ? Task { [t = parts[next].text] in await ThorstenVoice.shared.synthesize(t) } : nil
             if let buf {
                 reached(parts[index].offset)
+                let playStart = Date()
                 await play(buf, token: token)
+                #if DEBUG
+                SpotifyService.log("Thorsten gespielt: \(String(format: "%.1f", Date().timeIntervalSince(playStart))) s von \(String(format: "%.1f", Double(buf.frameLength) / buf.format.sampleRate)) s")
+                #endif
                 spokeAnything = true
             }
             index = next

@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 import WebKit
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// OSKARs eigener Browser. Läuft unsichtbar im Hintergrund; über den Globus oben kann man zusehen,
 /// sich anmelden oder selbst eingreifen. Anmeldungen bleiben gespeichert (eigener Website-Speicher).
@@ -30,14 +35,27 @@ final class OskarBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         #if os(iOS)
         cfg.allowsInlineMediaPlayback = true
         #endif
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        webView = WKWebView(frame: CGRect(origin: .zero, size: Self.screenSize), configuration: cfg)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         #if os(iOS)
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        // iPhone: mobile Seiten; iPad: wie Safari auf dem iPad die Desktop-Ansicht (passt zum breiten Bildschirm)
+        webView.customUserAgent = UIDevice.current.userInterfaceIdiom == .pad
+            ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+            : "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         #else
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        #endif
+    }
+
+    /// Größe des Bildschirms in Punkten – der Browser rendert Seiten im selben Seitenverhältnis.
+    static var screenSize: CGSize {
+        #if os(iOS)
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return windowScene?.screen.bounds.size ?? CGSize(width: 390, height: 844)
+        #else
+        return NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
         #endif
     }
 

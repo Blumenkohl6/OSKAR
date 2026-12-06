@@ -51,6 +51,16 @@ struct SettingsView: View {
                         settingsRow("Persönlichkeit", detail: personaSummary, symbol: "sparkles")
                     }
                     NavigationLink {
+                        AppActionsView()
+                    } label: {
+                        settingsRow("Apps für Aktionen", detail: "Navigation: " + AppAction.navigation.choiceLabel, symbol: "square.grid.2x2")
+                    }
+                    NavigationLink {
+                        SilentSpeechView()
+                    } label: {
+                        settingsRow("Lautlos sprechen", detail: Prefs.silentSpeech ? "An – liest von den Lippen" : "Aus", symbol: "mouth")
+                    }
+                    NavigationLink {
                         AboutYouView()
                     } label: {
                         settingsRow("Über dich", detail: factCount == 0 ? "Noch nichts notiert" : factCount == 1 ? "1 Notiz" : "\(factCount) Notizen", symbol: "person.text.rectangle")

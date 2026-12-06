@@ -14,6 +14,7 @@
 		AC0000000000000000000014 /* sherpa-onnx-macos.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000002 /* sherpa-onnx-macos.xcframework */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AC0000000000000000000015 /* SherpaOnnx.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000003 /* SherpaOnnx.swift */; };
 		AC0000000000000000000016 /* Thorsten in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000004 /* Thorsten */; };
+		AD0000000000000000000003 /* SilentSpeechKit in Frameworks */ = {isa = PBXBuildFile; productRef = AD0000000000000000000002 /* SilentSpeechKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -50,6 +51,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A30000000000000000000002 /* SpotifyiOS in Frameworks */,
+				AD0000000000000000000003 /* SilentSpeechKit in Frameworks */,
 				AC0000000000000000000011 /* sherpa-onnx-ios.xcframework in Frameworks */,
 				AC0000000000000000000012 /* sherpa-onnx-macos.xcframework in Frameworks */,
 			);
@@ -109,6 +111,7 @@
 			name = OSKAR;
 			packageProductDependencies = (
 				AB0000000000000000000002 /* SpotifyiOS */,
+				AD0000000000000000000002 /* SilentSpeechKit */,
 			);
 			productName = OSKAR;
 			productReference = A10000000000000000000001 /* OSKAR.app */;
@@ -141,6 +144,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AB0000000000000000000001 /* XCRemoteSwiftPackageReference "ios-sdk" */,
+				AD0000000000000000000001 /* XCLocalSwiftPackageReference "Packages/SilentSpeechKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A40000000000000000000002 /* Products */;
@@ -309,6 +313,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AD0000000000000000000001 /* XCLocalSwiftPackageReference "Packages/SilentSpeechKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SilentSpeechKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		AB0000000000000000000001 /* XCRemoteSwiftPackageReference "ios-sdk" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -325,6 +336,10 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AB0000000000000000000001 /* XCRemoteSwiftPackageReference "ios-sdk" */;
 			productName = SpotifyiOS;
+		};
+		AD0000000000000000000002 /* SilentSpeechKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SilentSpeechKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

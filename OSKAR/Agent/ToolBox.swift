@@ -55,6 +55,18 @@ enum ToolBox {
                   "target": str("Bei click/type: Element-Nummer aus der letzten Seitenbeschreibung (z. B. '7') oder sichtbarer Text"),
                   "text": str("Bei type: einzutragender Text"),
                   "submit": bool("Bei type: danach abschicken (Enter)")], required: ["action"]),
+            tool("find_places", "Sucht Orte in der Nähe des Nutzers (Restaurants, Pizzeria, Apotheke, Tankstelle …), sortiert nach Entfernung, mit Adresse und Website.",
+                 ["query": str("Was gesucht wird, z. B. 'Pizzeria' oder 'vegetarisches Restaurant'"),
+                  "radius_km": num("Optional: Suchradius in km (Standard 5)")], required: ["query"]),
+            tool("show_places", "Zeigt die passenden Orte aus der letzten find_places-Suche zusätzlich auf der Karte an (Apple Karten, mehrere Stecknadeln).",
+                 ["numbers": str("Nummern aus find_places, z. B. '1, 3' – leer für alle")], required: []),
+            tool("navigate", "Startet die Navigation zu einem Ziel in Google Maps (falls installiert) oder Apple Karten.",
+                 ["destination": str("Nummer aus find_places, Ortsname oder Adresse"),
+                  "app": str("Optional: google, apple oder auto (Standard)"),
+                  "mode": str("Optional: driving, walking, transit oder bicycling")], required: ["destination"]),
+            tool("open_app", "Öffnet eine andere App, optional direkt mit Aktion: Google Maps, Apple Karten, WhatsApp, Telegram, Nachrichten, Telefon, FaceTime, Mail, YouTube, Spotify, Instagram, Uber, DB Navigator, Netflix, Kalender, Fotos, Notizen, Einstellungen, Safari.",
+                 ["app": str("Name der App"),
+                  "text": str("Optional: Suchbegriff, Nachrichtentext, Telefonnummer oder Ziel")], required: ["app"]),
             tool("open_url", "Öffnet eine URL oder ein App-URL-Schema (z. B. maps://, mailto:).",
                  ["url": str("Vollständige URL")], required: ["url"]),
         ]
@@ -94,6 +106,10 @@ enum ToolBox {
         case "forget_fact": return "Vergesse es …"
         case "manage_alarms": return "Kümmere mich um den Wecker …"
         case "browser": return "Schaue im Internet nach …"
+        case "find_places": return "Suche in der Nähe …"
+        case "navigate": return "Starte die Navigation …"
+        case "show_places": return "Zeige es auf der Karte …"
+        case "open_app": return "Öffne die App …"
         case "mac_screenshot": return "Schaue auf den Bildschirm …"
         default: return name.hasPrefix("mac_") ? "Bediene den Mac …" : "Arbeite …"
         }
@@ -139,6 +155,17 @@ enum ToolBox {
                 return .text("Gemerkt unter \(f.topic.label): \(f.text)")
             case "forget_fact":
                 return Memory.forget(input["text"]?.string ?? "").map { .text("Vergessen: \($0.text)") } ?? .error("Keine passende Notiz gefunden.")
+            case "find_places":
+                return .text(await AppLauncher.findPlaces(input["query"]?.string ?? "", radiusKm: input["radius_km"]?.double ?? 5))
+            case "show_places":
+                let r = AppLauncher.showPlaces(input["numbers"]?.string ?? "")
+                return r.hasPrefix("Fehler") ? .error(r) : .text(r)
+            case "navigate":
+                return .text(await AppLauncher.navigate(to: input["destination"]?.string ?? "", app: input["app"]?.string ?? "auto",
+                                                        mode: input["mode"]?.string ?? "driving"))
+            case "open_app":
+                let r = await AppLauncher.openApp(input["app"]?.string ?? "", text: input["text"]?.string)
+                return r.hasPrefix("Fehler") ? .error(r) : .text(r)
             case "browser":
                 let r = await OskarBrowser.shared.run(action: input["action"]?.string ?? "", url: input["url"]?.string,
                                                       query: input["query"]?.string, target: input["target"]?.string ?? input["target"]?.int.map(String.init),
@@ -152,6 +179,7 @@ enum ToolBox {
             case "open_url":
                 guard let s = input["url"]?.string, let url = URL(string: s) else { return .error("Ungültige URL.") }
                 #if os(iOS)
+                BackgroundSpeech.hold() // Antwort danach noch im Hintergrund vorlesen
                 await UIApplication.shared.open(url)
                 #else
                 NSWorkspace.shared.open(url)

@@ -50,6 +50,8 @@ final class LocalAgent {
         Erfinde nie Termine, Erinnerungen, Wetter oder Fakten – nur was Werkzeuge liefern oder der Nutzer sagt. \
         Für aktuelle Infos aus dem Internet oder Aufgaben auf Webseiten nutze das Werkzeug browser \
         (Cookie-Banner: immer ablehnen bzw. nur notwendige). \
+        Gesuchte Orte nach dem Antworten mit show_places auf der Karte zeigen, bei „bring mich hin“ navigate. \
+        \(AppAction.promptLine) \
         Sag nicht vorschnell, dass etwas nicht geht – such mit deinen Werkzeugen eine Lösung. \
         Datumsangaben für Werkzeuge im Format yyyy-MM-dd'T'HH:mm in lokaler Zeit.
         \(Prefs.personaPrompt(limit: 1200))
@@ -60,7 +62,7 @@ final class LocalAgent {
 
     private func makeSession() -> LanguageModelSession {
         let tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(),
-                                 WeatherTool(), TravelTool(), MusicTool(), MusicControlTool(), RememberTool(), ForgetTool(), AlarmTool(), BrowserTool()]
+                                 WeatherTool(), TravelTool(), MusicTool(), MusicControlTool(), RememberTool(), ForgetTool(), AlarmTool(), BrowserTool(), PlacesTool(), ShowPlacesTool(), NavigateTool(), OpenAppTool()]
         let s = LanguageModelSession(tools: tools, instructions: Self.instructions)
         sessionPersona = Prefs.personaVersion
         s.prewarm()
@@ -229,6 +231,54 @@ struct RememberTool: Tool {
     }
     func call(arguments a: Arguments) async throws -> String {
         await runTool(name, ["text": .string(a.text)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct PlacesTool: Tool {
+    let name = "find_places"
+    let description = "Sucht Orte in der Nähe (Restaurants, Geschäfte …), nach Entfernung sortiert."
+    @Generable struct Arguments {
+        @Guide(description: "Was gesucht wird, z. B. Pizzeria") var query: String
+    }
+    func call(arguments a: Arguments) async throws -> String { await runTool(name, ["query": .string(a.query)]) }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct ShowPlacesTool: Tool {
+    let name = "show_places"
+    let description = "Zeigt passende Orte aus find_places zusätzlich auf der Karte an."
+    @Generable struct Arguments {
+        @Guide(description: "Nummern aus find_places, z. B. '1, 3', leer für alle") var numbers: String
+    }
+    func call(arguments a: Arguments) async throws -> String { await runTool(name, ["numbers": .string(a.numbers)]) }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct NavigateTool: Tool {
+    let name = "navigate"
+    let description = "Startet die Navigation (Google Maps oder Apple Karten) zu einer Nummer aus find_places, einem Ort oder einer Adresse."
+    @Generable struct Arguments {
+        @Guide(description: "Nummer aus find_places, Ortsname oder Adresse") var destination: String
+        @Guide(description: "Fortbewegung", .anyOf(["driving", "walking", "transit", "bicycling"])) var mode: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["destination": .string(a.destination), "mode": .string(a.mode)])
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
+struct OpenAppTool: Tool {
+    let name = "open_app"
+    let description = "Öffnet eine App (WhatsApp, YouTube, Google Maps, Telefon, Mail …), optional mit Text/Suche."
+    @Generable struct Arguments {
+        @Guide(description: "Name der App") var app: String
+        @Guide(description: "Suchbegriff, Nachricht oder Nummer, sonst leer") var text: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["app": .string(a.app)]
+        if !a.text.isEmpty { input["text"] = .string(a.text) }
+        return await runTool(name, .object(input))
     }
 }
 

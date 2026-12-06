@@ -4,3 +4,12 @@ DerivedData/
 xcuserdata/
 .DS_Store
 Vendor/
+# Lippenlese-Modelle (groß, erzeugt mit Tools/avsr/convert.py)
+OSKAR/Resources/LipReading/
+
+# Werkzeuge
+.build/
+.swiftpm/
+__pycache__/
+.venv*/
+*.pyc

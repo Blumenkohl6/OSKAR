@@ -17,6 +17,8 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Für „Lautlos sprechen“: OSKAR erkennt angelernte Befehle an deinen Mundbewegungen. Alles bleibt auf dem Gerät, es wird nichts gespeichert außer deinen Lern-Beispielen.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>SafeWake erkennt an Schritten und Bewegung, ob du nach dem Wecker wirklich aufgestanden bist.</string>
 	<key>NSAlarmKitUsageDescription</key>
@@ -43,6 +45,21 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>spotify</string>
+		<string>comgooglemaps</string>
+		<string>whatsapp</string>
+		<string>tg</string>
+		<string>youtube</string>
+		<string>instagram</string>
+		<string>uber</string>
+		<string>dbnavigator</string>
+		<string>nflx</string>
+		<string>facetime</string>
+		<string>mobilenotes</string>
+		<string>photos-redirect</string>
+		<string>calshow</string>
+		<string>waze</string>
+		<string>freenow</string>
+		<string>bolt</string>
 	</array>
 </dict>
 </plist>

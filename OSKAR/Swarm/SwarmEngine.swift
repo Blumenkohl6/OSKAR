@@ -18,6 +18,14 @@ final class SwarmSignal: @unchecked Sendable {
 
     /// Stimmung des gerade laufenden Songs (nil = keine Musik). Der Schwarm bewegt sich im Ruhemodus passend dazu.
     var musicMood: MoodMix?
+    /// Position im laufenden Song (Sekunden) und wann sie gemessen wurde – daraus ergibt sich der Takt.
+    var songPosition: (seconds: Double, at: Date)?
+
+    /// Aktueller Takt: Schläge pro Sekunde und Songposition jetzt. `nil`, wenn Tempo oder Position fehlen.
+    var beatClock: (hz: Float, position: Double)? {
+        guard let bpm = musicMood?.bpm, let p = songPosition else { return nil }
+        return (bpm / 60, p.seconds + Date().timeIntervalSince(p.at))
+    }
 
     private var emotion: Emotion = .neutral
     private var emotionUntil = Date.distantPast
@@ -130,7 +138,13 @@ final class SwarmEngine {
     var level: Float { smoothedLevel }
     func weight(_ m: SwarmMode) -> Float { weights[m] ?? 0 }
 
-    func step(dt rawDt: Double, mode: SwarmMode, level: Float, emotion: Emotion = .neutral, music: MoodMix? = nil) {
+    /// Vielfaches des Takts (¼, ½, 1, 2 …), das der gewünschten Frequenz am nächsten liegt.
+    static func beatMultiple(for wanted: Float, beatHz: Float, options: [Float] = [0.25, 0.5, 1, 2]) -> Float {
+        guard beatHz > 0, wanted > 0 else { return 1 }
+        return options.min { abs(log2(beatHz * $0 / wanted)) < abs(log2(beatHz * $1 / wanted)) } ?? 1
+    }
+
+    func step(dt rawDt: Double, mode: SwarmMode, level: Float, emotion: Emotion = .neutral, music: MoodMix? = nil, beat: (hz: Float, position: Double)? = nil) {
         let dt = Float(min(rawDt, 1.0 / 20.0))
         time += Double(dt)
 
@@ -141,7 +155,18 @@ final class SwarmEngine {
         }
         feel.approach(emotion.feel, 1 - exp(-dt * 1.8))
         burst *= exp(-dt * 2.2)
-        beatPhase = (beatPhase + dt * feel.rate).truncatingRemainder(dividingBy: 1000)
+        if let beat {
+            // Emotions-Rhythmus (Hüpfen, Herzschlag, Wogen) auf den Songtakt legen: passendes Vielfaches des Takts
+            // wählen und die Phase sanft auf die Songposition ziehen – so fallen Impulse auf die Schläge.
+            let k = Self.beatMultiple(for: feel.rate, beatHz: beat.hz)
+            let target = Float((beat.position * Double(beat.hz * k)).truncatingRemainder(dividingBy: 1))
+            beatPhase = (beatPhase + dt * beat.hz * k).truncatingRemainder(dividingBy: 1)
+            var err = target - beatPhase
+            err -= err.rounded()            // auf −0,5…0,5 Zyklen
+            beatPhase += err * min(1, dt * 3)
+        } else {
+            beatPhase = (beatPhase + dt * feel.rate).truncatingRemainder(dividingBy: 1000)
+        }
         fieldTime += Double(dt * feel.speed)
         cameraTime += Double(dt * (0.6 + 0.4 * feel.speed))
         let t = Float(fieldTime.truncatingRemainder(dividingBy: 10_000))
@@ -174,7 +199,17 @@ final class SwarmEngine {
         idleSpin += dt * feel.speed * idleSpeed * 0.12 * mood.twist
         speakSpin += dt * feel.speed * 0.22 * mood.twist
         musicTime += dt * motion.chaosRate * viz
-        swayPhase += dt * motion.swayRate * 2 * .pi * viz
+        if let beat, viz > 0.01 {
+            // Wogen der Musik ebenfalls im Takt (ganze Takte bzw. halbe/doppelte)
+            let k = Self.beatMultiple(for: motion.swayRate, beatHz: beat.hz, options: [0.125, 0.25, 0.5, 1])
+            let target = Float((beat.position * Double(beat.hz * k)).truncatingRemainder(dividingBy: 1)) * 2 * .pi
+            swayPhase = (swayPhase + dt * beat.hz * k * 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+            var err = (target - swayPhase) / (2 * .pi)
+            err -= err.rounded()
+            swayPhase += err * 2 * .pi * min(1, dt * 2)
+        } else {
+            swayPhase += dt * motion.swayRate * 2 * .pi * viz
+        }
         swirlPhase += dt * motion.swirl * 0.8 * viz
         let follow = 1 - exp(-dt * (5.5 + 10 * motion.chaos * viz))
         let lvl = smoothedLevel
