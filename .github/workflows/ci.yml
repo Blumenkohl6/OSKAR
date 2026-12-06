@@ -17,7 +17,7 @@ jobs:
     name: SilentSpeechKit (swift test)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test
         working-directory: Packages/SilentSpeechKit
         run: swift test
@@ -26,8 +26,8 @@ jobs:
     name: Tools (Syntaxprüfung)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Python kompilieren
@@ -39,9 +39,11 @@ jobs:
     name: Geheimnis-Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: gitleaks installieren
+        run: |
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar xz gitleaks
+      - name: Gesamte Historie prüfen
+        run: ./gitleaks git --redact --verbose .
