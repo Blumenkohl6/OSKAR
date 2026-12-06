@@ -1,0 +1,41 @@
+name: Fehler
+description: Etwas funktioniert nicht wie erwartet
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Was ist passiert?
+      description: Was hast du erwartet, was ist stattdessen passiert?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Schritte zum Nachstellen
+      placeholder: "1. …\n2. …\n3. …"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Gerät
+      options: [iPhone, iPad, Mac]
+      multiple: true
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Betriebssystem-Version
+      placeholder: z. B. iOS 26.1
+  - type: dropdown
+    id: brain
+    attributes:
+      label: Gehirn
+      options: [Automatisch, Apple Intelligence, KIT KI-Toolbox, Claude, egal / nicht betroffen]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Protokoll / Screenshots
+      description: Bitte keine API-Schlüssel oder persönlichen Daten einfügen.
