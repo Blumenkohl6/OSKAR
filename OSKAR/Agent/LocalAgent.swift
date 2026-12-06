@@ -305,14 +305,15 @@ struct BrowserTool: Tool {
 @available(iOS 26.0, macOS 26.0, *)
 struct AlarmTool: Tool {
     let name = "manage_alarms"
-    let description = "Wecker auflisten, stellen, ändern, ein-/ausschalten, löschen, SafeWake an/aus, Nachwecker stoppen."
+    let description = "Wecker auflisten, stellen, ändern, ein-/ausschalten, löschen, SafeWake an/aus, Morning Briefing an/aus, Nachwecker stoppen."
     @Generable struct Arguments {
-        @Guide(description: "Aktion", .anyOf(["list", "set", "change", "enable", "disable", "delete", "safewake_on", "safewake_off", "stop_followups"])) var action: String
+        @Guide(description: "Aktion", .anyOf(["list", "set", "change", "enable", "disable", "delete", "safewake_on", "safewake_off", "briefing_on", "briefing_off", "stop_followups"])) var action: String
         @Guide(description: "Uhrzeit HH:mm, leer wenn unbekannt") var time: String
         @Guide(description: "Nur wenn der Nutzer ausdrücklich eine Wiederholung nennt: täglich, werktags, wochenende oder Tage wie 'mo,fr'. Sonst leer.") var repeatRule: String
         @Guide(description: "Bei einmalig: heute, morgen oder yyyy-MM-dd, sonst leer") var date: String
         @Guide(description: "Nur bei change: neue Uhrzeit HH:mm, sonst leer") var newTime: String
         @Guide(description: "Bezeichnung/Beschreibung des Weckers (bei set oder change), '-' zum Entfernen, sonst leer") var label: String
+        @Guide(description: "Bei set/change: 'ja' nur wenn danach Morning Briefing mit Musik laufen soll (z. B. 'weck mich'), 'nein' sonst, leer bei change ohne Briefing-Wunsch") var briefing: String
     }
     func call(arguments a: Arguments) async throws -> String {
         var input: [String: JSON] = ["action": .string(a.action)]
@@ -321,6 +322,7 @@ struct AlarmTool: Tool {
         if !a.date.isEmpty { input["date"] = .string(a.date) }
         if !a.newTime.isEmpty { input["new_time"] = .string(a.newTime) }
         if !a.label.isEmpty { input["label"] = .string(a.label) }
+        if !a.briefing.isEmpty { input["briefing"] = .string(a.briefing) }
         return await runTool(name, .object(input))
     }
 }
