@@ -125,11 +125,12 @@ enum AlarmControl {
     /// Erkennt eindeutige Änderungen an bestehenden Weckern: SafeWake an/aus, Bezeichnung, an/aus, löschen,
     /// verschieben, Wiederholung, auflisten. Liefert die Werkzeug-Aktion oder nil (→ Modell).
     static func matchEdit(_ raw: String) -> (action: String, time: String?, repeatRule: String?, date: String?, label: String?, newTime: String?)? {
-        let t = raw.lowercased()
+        let t = normalizeSafeWake(raw.lowercased())
             .replacingOccurrences(of: "[,!?]", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
-        guard t.contains("wecker") else { return nil }
+        let mentionsSafeWake = t.contains("safewake") || t.contains("aufstehkontrolle")
+        guard t.contains("wecker") || mentionsSafeWake else { return nil }
         if mentionsFollowUp(t) { return nil }
         if t.range(of: #"\b(welche|zeig|liste|was für) .*wecker|wecker .*(hab|gestellt) ich"#, options: .regularExpression) != nil {
             return ("list", nil, nil, nil, nil, nil)
@@ -138,9 +139,11 @@ enum AlarmControl {
         let first = ts.first
         func has(_ p: String) -> Bool { t.range(of: p, options: .regularExpression) != nil }
 
-        if t.contains("safewake") || t.contains("safe wake") || t.contains("aufstehkontrolle") {
-            if has(#"\b(aus|ab|deaktivier\w*|ausschalt\w*|weg|ohne|entfern\w*)\b"#) { return ("safewake_off", first, nil, nil, nil, nil) }
-            if has(#"\b(an|ein|aktivier\w*|einschalt\w*|mit|hinzu)\b"#) { return ("safewake_on", first, nil, nil, nil, nil) }
+        if mentionsSafeWake {
+            // „SafeWake für alle Wecker an“ → alle; ohne Uhrzeit sonst der einzige Wecker
+            let target = first ?? (has(#"\balle[nm]?\b"#) ? "*" : nil)
+            if has(#"\b(aus|ab|deaktivier\w*|ausschalt\w*|weg|ohne|entfern\w*)\b"#) { return ("safewake_off", target, nil, nil, nil, nil) }
+            if has(#"\b(an|ein|aktivier\w*|einschalt\w*|mit|hinzu)\b"#) { return ("safewake_on", target, nil, nil, nil, nil) }
             return nil
         }
         // „Briefing beim Wecker um 7 aus“, „Wecker um 7 ohne Musik“
@@ -395,14 +398,21 @@ enum AlarmControl {
         t.lowercased().range(of: followUpWord, options: .regularExpression) != nil
     }
 
+    /// Die Spracherkennung schreibt „SafeWake“ gern als „Safe Wake“, „Save Wake“, „Safe-Wake“, „Seif Wake“ …
+    static func normalizeSafeWake(_ t: String) -> String {
+        t.replacingOccurrences(of: #"\b(safe|save|seif|safe|sei?f|säf)\s*-?\s*(wake|weak|wäik|wejk|wake up)\b"#, with: "safewake",
+                               options: [.regularExpression, .caseInsensitive])
+    }
+
     static func matchesStop(_ raw: String) -> Bool {
-        let t = raw.lowercased()
+        let t = normalizeSafeWake(raw.lowercased())
         let stopVerb = t.range(of: #"(stopp|stop|beend|halt|\baus\b|abschalt|ausschalt|deaktivier|lösch|absag|keine|abbrech|cancel|ruhe|still|weg)"#, options: .regularExpression) != nil
         let turnOn = t.range(of: #"\b(einschalt\w*|aktivier\w*|an)\b"#, options: .regularExpression) != nil
         guard stopVerb, !turnOn else { return false }
         if mentionsFollowUp(t) { return true }
-        // „Stopp SafeWake“ (ohne bestimmten Wecker) beendet die laufende Kontrolle
-        if (t.contains("safewake") || t.contains("safe wake")), AlarmControl.times(in: t).isEmpty, !t.contains("beim wecker") { return true }
+        // „Stopp SafeWake“ (ohne bestimmten Wecker) beendet die laufende Kontrolle – nur wenn gerade eine läuft,
+        // sonst schaltet „SafeWake aus“ die Einstellung des Weckers aus (matchEdit)
+        if hasFollowUps, t.contains("safewake"), AlarmControl.times(in: t).isEmpty, !t.contains("wecker") { return true }
         // Laufen gerade Nachwecker, reicht „Stopp den Wecker“ / „Wecker aus“ ohne Uhrzeit
         if hasFollowUps, t.contains("wecker"), AlarmControl.times(in: t).isEmpty { return true }
         return false
@@ -455,6 +465,7 @@ enum AlarmControl {
 
     private static func find(_ time: String?) -> [WakeAlarm] {
         let all = AlarmStore.shared.alarms
+        if time == "*" { return all }
         guard let (h, m) = time.flatMap(parseTime) else { return all.count == 1 ? all : [] }
         return all.filter { $0.hour == h && $0.minute == m }
     }
