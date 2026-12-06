@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  silentspeechkit:
+    name: SilentSpeechKit (swift test)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        working-directory: Packages/SilentSpeechKit
+        run: swift test
+
+  tools:
+    name: Tools (Syntaxprüfung)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python kompilieren
+        run: python -m py_compile Tools/*.py Tools/avsr/*.py Tools/lipserver/*.py
+      - name: Shell-Skripte prüfen
+        run: shellcheck -S error Tools/*.sh
+
+  secrets:
+    name: Geheimnis-Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

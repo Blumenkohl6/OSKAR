@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.pbxproj text merge=union
+*.caf binary
+*.png binary
