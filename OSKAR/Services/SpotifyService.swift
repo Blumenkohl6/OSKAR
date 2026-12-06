@@ -231,14 +231,15 @@ enum SpotifyService {
 
 
     /// Was läuft gerade? (für den Stimmungs-Visualizer)
-    static func playbackState() async -> (playing: Bool, uri: String?, name: String, artist: String)? {
+    static func playbackState() async -> (playing: Bool, uri: String?, name: String, artist: String, progress: Double?)? {
         guard SpotifyAuth.shared.isLoggedIn, let token = try? await SpotifyAuth.shared.token(),
               let s = try? await request(URL(string: "https://api.spotify.com/v1/me/player")!, token: token) else { return nil }
-        if s.status == 204 { return (false, nil, "", "") }
+        if s.status == 204 { return (false, nil, "", "", nil) }
         guard let j = try? JSON.parse(s.data) else { return nil }
         let item = j["item"]
         return (j["is_playing"]?.bool ?? false, item?["uri"]?.string, item?["name"]?.string ?? "",
-                (item?["artists"]?.array ?? []).compactMap { $0["name"]?.string }.joined(separator: ", "))
+                (item?["artists"]?.array ?? []).compactMap { $0["name"]?.string }.joined(separator: ", "),
+                j["progress_ms"]?.double.map { $0 / 1000 })
     }
 
     /// Spielt Spotify gerade irgendetwas? `nil`, wenn das nicht feststellbar ist.

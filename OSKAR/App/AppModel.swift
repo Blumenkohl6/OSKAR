@@ -1,5 +1,9 @@
 import Foundation
+import SilentSpeechKit
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 struct ChatLine: Identifiable, Equatable {
     enum Role { case user, oskar, system }
@@ -20,6 +24,8 @@ final class AppModel {
     var lastBriefing: Briefing?
     /// Welches Modell zuletzt geantwortet hat ("lokal", "KIT KI-Toolbox", "Claude").
     var backendLabel = ""
+    /// Lautlos sprechen (Lippenlesen über die Frontkamera)
+    @ObservationIgnored let silent = SilentSpeech()
 
     private let agent = Assistant()
     private var voiceTask: Task<Void, Never>?
@@ -70,6 +76,26 @@ final class AppModel {
         if UserDefaults.standard.string(forKey: "oskarTestListen") != nil {
             Task { try? await Task.sleep(for: .seconds(2)); listenOnce() }
         }
+        // Englisches Lippenlesen eingeschaltet → Modell im Hintergrund laden, damit das erste Antippen schnell ist
+        if Prefs.silentSpeech && Prefs.freeReading == .english {
+            Task { try? await Task.sleep(for: .seconds(3)); await prepareFreeReading() }
+        }
+        // Diagnose: „-oskarTestAVSR 1“ → englisches Lippenlese-Modell laden und Documents/sample.gray (88×88, 25 fps) lesen
+        if UserDefaults.standard.string(forKey: "oskarTestAVSR") != nil {
+            Task {
+                var t = Date()
+                let reader = await Task.detached { EnglishLipReader(bundle: .main) }.value
+                SpotifyService.log("AVSR: geladen=\(reader != nil) in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sample.gray")
+                guard let reader, let gray = try? Data(contentsOf: url) else { SpotifyService.log("AVSR: keine Probe"); return }
+                let total = gray.count / 7744
+                for n in [total, total, 80, 63, 81] { // gleiche Länge = warm, andere Längen: neu übersetzen?
+                    t = Date()
+                    let text = (try? await reader.read(MouthClip(gray: gray.prefix(n * 7744), count: n, fps: 25))) ?? "Fehler"
+                    SpotifyService.log("AVSR: \(n) Bilder „\(text)“ in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+                }
+            }
+        }
         // Diagnose: „-oskarTestProfile 1“ → Export, Änderung, Import mit falschem/richtigem Passwort
         if UserDefaults.standard.string(forKey: "oskarTestProfile") != nil {
             Task {
@@ -89,6 +115,31 @@ final class AppModel {
                 Keychain.set("kitToolboxKey", before.4)
             }
         }
+        #if os(iOS)
+        // Diagnose: „-oskarTestBgSpeak 1“ → App öffnen, 6 s „Modell-Wartezeit“, dann im Hintergrund sprechen
+        if UserDefaults.standard.string(forKey: "oskarTestBgSpeak") != nil {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                _ = await AppLauncher.openApp("karten", text: "Schlossplatz Karlsruhe")
+                SpotifyService.log("Sprechen startet, App-Zustand: \(UIApplication.shared.applicationState == .background ? "Hintergrund" : "vorne/inaktiv")")
+                await SpeechOutput.shared.speak("Ich habe die Karte geöffnet. Bis zum Schlossplatz sind es nur wenige Minuten.")
+                BackgroundSpeech.release()
+                SpotifyService.log("Sprechen fertig")
+            }
+        }
+        #endif
+        // Diagnose: „-oskarTestPlaces Pizzeria“ → Ortssuche ohne Navigation
+        if let q = UserDefaults.standard.string(forKey: "oskarTestPlaces") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                SpotifyService.log("Orte: " + (await AppLauncher.findPlaces(q)).replacingOccurrences(of: "\n", with: " | "))
+                SpotifyService.log(AppLauncher.showPlaces("1, 2, 3"))
+                let t = Date()
+                await SpeechOutput.shared.speak("Ich habe dir drei Pizzerien in der Nähe auf der Karte markiert.")
+                BackgroundSpeech.release()
+                SpotifyService.log("Gesprochen, Start nach \(String(format: "%.1f", Date().timeIntervalSince(t))) s inkl. Sprechen")
+            }
+        }
         // Diagnose: „-oskarTestBrowser 'search;Wetter Karlsruhe|read|click;3'“
         if let cmds = UserDefaults.standard.string(forKey: "oskarTestBrowser") {
             Task {
@@ -100,6 +151,8 @@ final class AppModel {
                                                           text: p.count > 2 ? p[2] : nil, submit: false)
                     SpotifyService.log("Browser „\(c)“ → \(r.prefix(700).replacingOccurrences(of: "\n", with: " ⏎ "))")
                 }
+                let size = try? await OskarBrowser.shared.webView.evaluateJavaScript("innerWidth + 'x' + innerHeight")
+                SpotifyService.log("Browser-Ansicht: \(size ?? "?") (Bildschirm \(OskarBrowser.screenSize))")
             }
         }
         // Diagnose: „-oskarTestAlarm 'set;06:30;werktags|list|disable;06:30|delete;06:30'“
@@ -219,6 +272,7 @@ final class AppModel {
             if answer.contains(Emotion.silentMarker) {
                 let rest = answer.replacingOccurrences(of: Emotion.silentMarker, with: "")
                 if EmotionText(rest).plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    BackgroundSpeech.release()
                     SwarmSignal.shared.mode = .idle
                     return ""
                 }
@@ -226,6 +280,8 @@ final class AppModel {
             lines.append(.init(role: .oskar, text: answer))
             if speak {
                 await SpeechOutput.shared.speak(answer)
+                // Wurde für das Vorlesen im Hintergrund wach gehalten → jetzt freigeben
+                BackgroundSpeech.release()
             } else {
                 SwarmSignal.shared.mode = .idle
                 if let e = EmotionText(answer).last { SwarmSignal.shared.feel(e, hold: 8) }
@@ -257,14 +313,98 @@ final class AppModel {
     /// Tippen irgendwo: zuhören starten – oder, falls OSKAR gerade zuhört, beenden und abschicken.
     /// Spricht OSKAR gerade, unterbricht das Tippen ihn und er hört zu.
     func tapToTalk() {
-        if isListening { SpeechInput.shared.stop(); return }
+        if isListening { SpeechInput.shared.stop(); silent.cancel(); return }
         if SpeechOutput.shared.isSpeaking {
             SpeechOutput.shared.stop()
             // kurz warten, bis die laufende Antwort-Runde abgeschlossen ist
-            Task { try? await Task.sleep(for: .milliseconds(250)); listenOnce() }
+            Task { try? await Task.sleep(for: .milliseconds(250)); self.listenOrRead() }
             return
         }
-        listenOnce()
+        listenOrRead()
+    }
+
+    /// Mikrofon – oder Lippenlesen, wenn „Lautlos sprechen“ an ist und Sätze angelernt sind.
+    private func listenOrRead() {
+        configureLipServer()
+        silent.usesPhrases = Prefs.silentPhrases
+        let phrasesReady = Prefs.silentPhrases && !silent.trainedPhrases.isEmpty
+        let freeReady = silent.server != nil || (Prefs.freeReading == .english && englishLipModelBundled)
+        if Prefs.silentSpeech && (phrasesReady || freeReady) { readLips() } else { listenOnce() }
+    }
+
+    /// Freies Lippenlesen aus den Einstellungen übernehmen (Dienst sofort, englisches Modell sobald geladen).
+    func configureLipServer() {
+        let mode = Prefs.freeReading
+        let s = Prefs.lipServer.trimmingCharacters(in: .whitespaces)
+        silent.server = mode == .german
+            ? URL(string: s).flatMap { $0.scheme?.hasPrefix("http") == true ? LipReadingServer(url: $0) : nil } : nil
+        silent.englishReader = mode == .english ? loadedEnglishReader : nil
+    }
+
+    /// Ist das englische Lippenlese-Modell in der App enthalten?
+    var englishLipModelBundled: Bool { EnglishLipReader.isAvailable(in: .main) }
+    @ObservationIgnored private var loadedEnglishReader: EnglishLipReader?
+    @ObservationIgnored private var englishReaderLoad: Task<EnglishLipReader?, Never>?
+
+    /// Richtet freies Lippenlesen ein und lädt das englische Modell bei Bedarf (einmalig, ~1–3 s).
+    /// - Returns: ob freies Lippenlesen bereit ist.
+    @discardableResult
+    func prepareFreeReading() async -> Bool {
+        configureLipServer()
+        if Prefs.freeReading == .english, loadedEnglishReader == nil {
+            let task = englishReaderLoad ?? Task.detached(priority: .userInitiated) { EnglishLipReader(bundle: .main) }
+            englishReaderLoad = task
+            loadedEnglishReader = await task.value
+            if loadedEnglishReader == nil { englishReaderLoad = nil }
+            // GPU-Programme einmal vorab übersetzen – sonst dauert der erste echte Versuch ~20 s
+            if let r = loadedEnglishReader { Task.detached(priority: .utility) { r.warmUp() } }
+            configureLipServer()
+        }
+        return silent.readsFreeText
+    }
+
+    /// Einmal von den Lippen lesen und den erkannten Satz wie gesprochen ausführen.
+    func readLips() {
+        guard !isBusy else { return }
+        SpeechOutput.shared.stop()
+        silent.strictness = Prefs.silentStrictness
+        Task {
+            isListening = true
+            SwarmSignal.shared.mode = .listening
+            status = "Lese von deinen Lippen …"
+            // Mundbewegung lässt den Schwarm pulsieren
+            let pulse = Task { @MainActor in
+                while !Task.isCancelled {
+                    SwarmSignal.shared.level = max(SwarmSignal.shared.level, silent.level)
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            defer { pulse.cancel(); isListening = false; status = "" }
+            do {
+                if Prefs.freeReading == .english && silent.englishReader == nil {
+                    status = "Lade englisches Lippenlese-Modell …"
+                    await prepareFreeReading()
+                    status = "Lese von deinen Lippen …"
+                }
+                if silent.englishReader != nil { status = "Lese von deinen Lippen … (Englisch)" }
+                else if silent.server != nil { status = "Lese von deinen Lippen … (freier Text)" }
+                let reading = try await silent.read()
+                pulse.cancel()
+                isListening = false
+                status = ""
+                guard let text = reading.best, !text.isEmpty else {
+                    SwarmSignal.shared.mode = .idle
+                    lines.append(.init(role: .system, text: "Nicht erkannt – sprich den Satz noch einmal deutlich."))
+                    return
+                }
+                partial = text
+                await send(text)
+                fadeOutHeard(text)
+            } catch {
+                SwarmSignal.shared.mode = .idle
+                if !(error is CancellationError) { lines.append(.init(role: .system, text: error.localizedDescription)) }
+            }
+        }
     }
 
     /// Einmal zuhören, dann antworten.

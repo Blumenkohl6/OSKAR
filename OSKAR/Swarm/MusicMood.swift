@@ -95,6 +95,8 @@ enum MusicMood: String, CaseIterable, Sendable {
 /// bewegt sich der Schwarm in der anteiligen Mischung aller erkannten Stimmungen.
 struct MoodMix: Sendable, Equatable {
     let parts: [(mood: MusicMood, share: Float)]
+    /// Tempo des Songs (Schläge pro Minute), falls bekannt – Emotionen und Wogen laufen dann im Takt.
+    var bpm: Float?
 
     static func == (a: MoodMix, b: MoodMix) -> Bool { a.storage == b.storage }
 
@@ -126,12 +128,19 @@ struct MoodMix: Sendable, Equatable {
         return m
     }
 
-    var label: String { parts.map { "\($0.mood.label) \(Int(($0.share * 100).rounded())) %" }.joined(separator: ", ") }
+    var label: String {
+        parts.map { "\($0.mood.label) \(Int(($0.share * 100).rounded())) %" }.joined(separator: ", ")
+            + (bpm.map { " · \(Int($0)) BPM" } ?? "")
+    }
 
     /// Speicherform „episch:60,energisch:40“.
-    var storage: String { parts.map { "\($0.mood.rawValue):\(Int(($0.share * 100).rounded()))" }.joined(separator: ",") }
+    var storage: String {
+        parts.map { "\($0.mood.rawValue):\(Int(($0.share * 100).rounded()))" }.joined(separator: ",")
+            + (bpm.map { ",bpm:\(Int($0.rounded()))" } ?? "")
+    }
 
     init?(storage: String) {
+        let bpmValue = storage.split(separator: ",").first { $0.hasPrefix("bpm:") }.flatMap { Float($0.dropFirst(4)) }
         let p = storage.split(separator: ",").compactMap { item -> (MusicMood, Float)? in
             let kv = item.split(separator: ":")
             guard kv.count == 2, let m = MusicMood(rawValue: String(kv[0])), let v = Float(kv[1]) else { return nil }
@@ -139,6 +148,7 @@ struct MoodMix: Sendable, Equatable {
         }
         guard !p.isEmpty else { return nil }
         self.init(p)
+        bpm = bpmValue
     }
 
     /// Liest Antworten wie „episch 60, energisch 30, wild 10“ oder „episch: 60 %“. Ohne Zahlen zählt das erste Stimmungswort.
@@ -153,8 +163,11 @@ struct MoodMix: Sendable, Equatable {
                 parts.append((mood, min(v, 100)))
             }
         }
-        if !parts.isEmpty { return MoodMix(parts) }
-        return MusicMood.from(text).map { MoodMix(single: $0) }
+        var mix = !parts.isEmpty ? MoodMix(parts) : MusicMood.from(text).map { MoodMix(single: $0) }
+        // Tempo: „… 128 bpm“
+        if let r = t.range(of: #"(\d{2,3})\s*bpm"#, options: .regularExpression),
+           let v = Float(t[r].filter(\.isNumber)), (40...220).contains(v) { mix?.bpm = v }
+        return mix
     }
 }
 
@@ -162,7 +175,7 @@ struct MoodMix: Sendable, Equatable {
 /// und merkt sie sich, damit jeder Song nur einmal nachgefragt wird.
 @MainActor
 enum SongMoodClassifier {
-    private static let cacheKey = "songMoods4"
+    private static let cacheKey = "songMoods5"
 
     static func mood(uri: String, name: String, artist: String) async -> MoodMix? {
         var cache = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
@@ -171,7 +184,8 @@ enum SongMoodClassifier {
         Welche Stimmungen hat der Song „\(name)“ von \(artist)? Verteile 100 Prozent auf die ein bis vier \
         passendsten Stimmungen aus dieser Liste: \
         \(MusicMood.allCases.map(\.rawValue).joined(separator: ", ")). \
-        Antworte nur in der Form „stimmung prozent, stimmung prozent“, z. B. „<stimmung> 60, <stimmung> 40“. \
+        Hänge am Ende das Tempo des Songs in BPM an. \
+        Antworte nur in der Form „stimmung prozent, stimmung prozent, tempo bpm“, z. B. „<stimmung> 60, <stimmung> 40, <zahl> bpm“. \
         entspannt = ruhig und gelassen, vertraeumt = schwebend, elegant = edel und fließend (z. B. Klassik, Jazz-Balladen), \
         romantisch = Liebeslied, froehlich = gut gelaunt, festlich = feierlich (z. B. Weihnachten), \
         episch = groß und dramatisch, energisch = schnell und treibend, wild = sehr schnell und chaotisch (Metal, Drum and Bass), \

@@ -24,6 +24,8 @@ final class MusicVisualizer {
                 guard let self else { return }
                 if let st = await SpotifyService.playbackState(), st.playing, let uri = st.uri {
                     misses = 0
+                    // Takt-Uhr nachführen: Songposition + Zeitpunkt der Messung
+                    if let pos = st.progress { SwarmSignal.shared.songPosition = (pos, Date()) }
                     if uri != self.currentURI {
                         self.currentURI = uri
                         let mood = Prefs.musicVisualizer
@@ -37,6 +39,7 @@ final class MusicVisualizer {
                 } else {
                     misses += 1
                     SwarmSignal.shared.musicMood = nil
+                    SwarmSignal.shared.songPosition = nil
                     self.currentURI = nil
                     // länger nichts → Beobachten beenden (startet beim nächsten Song wieder)
                     if misses >= 6 { self.watchTask = nil; return }
@@ -49,6 +52,7 @@ final class MusicVisualizer {
     /// Musik wurde pausiert.
     func songStopped() {
         SwarmSignal.shared.musicMood = nil
+        SwarmSignal.shared.songPosition = nil
         currentURI = nil
     }
 }

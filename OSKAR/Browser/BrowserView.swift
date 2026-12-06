@@ -29,6 +29,8 @@ final class WebHost {
         #else
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); WebHost.rehome() }
         override func layout() { super.layout(); subviews.first?.frame = bounds }
+        // Unsichtbarer Platz nimmt nie Klicks an
+        override func hitTest(_ point: NSPoint) -> NSView? { visible ? super.hitTest(point) : nil }
         #endif
     }
 
@@ -40,7 +42,7 @@ final class WebHost {
         let web = OskarBrowser.shared.webView
         if web.superview !== target {
             web.removeFromSuperview()
-            web.frame = target.bounds.isEmpty ? CGRect(x: 0, y: 0, width: 390, height: 844) : target.bounds
+            web.frame = target.bounds.isEmpty ? CGRect(origin: .zero, size: OskarBrowser.screenSize) : target.bounds
             #if os(iOS)
             web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             #else
@@ -69,59 +71,61 @@ struct WebSlot: NSViewRepresentable {
 struct HiddenBrowserSlot: View {
     var body: some View {
         WebSlot(visible: false)
-            .frame(width: 390, height: 844)
+            // Füllt das Fenster: gleiches Seitenverhältnis wie der Bildschirm, ohne die Fenstergröße festzulegen
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
             .opacity(0.001)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
 
-/// Sichtbarer Browser: zusehen, selbst anmelden, eingreifen.
-struct BrowserSheet: View {
+/// Sichtbarer Browser: legt sich bildschirmfüllend über OSKAR (kein Fenster/Sheet).
+/// Zusehen, selbst anmelden, eingreifen – „Fertig“ oder Esc blendet ihn wieder aus.
+struct BrowserOverlay: View {
     @State private var browser = OskarBrowser.shared
-    @Environment(\.dismiss) private var dismiss
     @State private var address = ""
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left").frame(width: 32, height: 32) }
+                    .buttonStyle(.plain)
+                    .disabled(!browser.webView.canGoBack)
+                    .accessibilityLabel("Zurück")
+                TextField("Adresse oder Suche", text: $address)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.webSearch)
+                    #endif
+                    .onSubmit(go)
+                if browser.isLoading { ProgressView().controlSize(.small) }
+                Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise").frame(width: 32, height: 32) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Neu laden")
+                Button("Fertig") { close() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
+
             WebSlot(visible: true)
                 .ignoresSafeArea(edges: .bottom)
-                .safeAreaInset(edge: .top) {
-                    HStack(spacing: 10) {
-                        Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left") }
-                            .disabled(!browser.webView.canGoBack)
-                            .accessibilityLabel("Zurück")
-                        TextField("Adresse oder Suche", text: $address)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .keyboardType(.webSearch)
-                            #endif
-                            .onSubmit(go)
-                        if browser.isLoading { ProgressView().controlSize(.small) }
-                        Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise") }
-                            .accessibilityLabel("Neu laden")
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.bar)
-                }
-                .navigationTitle(browser.title.isEmpty ? "OSKAR-Browser" : browser.title)
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                #if os(iOS)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } }
-                }
-                #endif
-                .macSheetBar(browser.title.isEmpty ? "OSKAR-Browser" : browser.title) { dismiss() }
-                .onAppear { address = browser.webView.url?.absoluteString ?? "" }
-                .onChange(of: browser.url) { _, u in address = u?.absoluteString ?? address }
         }
+        .background(Color.black.ignoresSafeArea())
+        .onAppear { address = browser.webView.url?.absoluteString ?? "" }
+        .onChange(of: browser.url) { _, u in address = u?.absoluteString ?? address }
         #if os(macOS)
-        .frame(minWidth: 720, minHeight: 640)
+        .onExitCommand { close() }
         #endif
+    }
+
+    private func close() {
+        withAnimation(.easeOut(duration: 0.25)) { browser.showSheet = false }
     }
 
     private func go() {
