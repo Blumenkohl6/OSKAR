@@ -24,9 +24,6 @@ final class OskarBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Möchte der Nutzer zusehen? (Browser-Ansicht geöffnet)
     var showSheet = false
 
-    /// Offene Rückfrage für einen kritischen Klick.
-    private(set) var pendingConfirmation: String?
-    private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var loadContinuations: [CheckedContinuation<Void, Never>] = []
 
     override init() {
@@ -269,22 +266,6 @@ final class OskarBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     // MARK: Rückfrage
 
     private func confirm(_ question: String) async -> Bool {
-        if confirmContinuation != nil { return false }
-        pendingConfirmation = question
-        return await withCheckedContinuation { c in
-            confirmContinuation = c
-            // Ohne Antwort nach 90 s: nein
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(90))
-                if self.confirmContinuation != nil { self.answer(false) }
-            }
-        }
-    }
-
-    func answer(_ ok: Bool) {
-        pendingConfirmation = nil
-        let c = confirmContinuation
-        confirmContinuation = nil
-        c?.resume(returning: ok)
+        await ConfirmGate.shared.ask(question, offerBrowser: true)
     }
 }

@@ -13,11 +13,23 @@ enum MacControl {
 
     static var hasAccessibility: Bool { AXIsProcessTrusted() }
 
-    static func requestPermissions() {
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
-        CGRequestScreenCaptureAccess()
+    private static var promptedThisLaunch = false
+
+    /// Fragt fehlende Berechtigungen an – automatisch höchstens einmal pro Programmstart,
+    /// sonst öffnet jede Aktion erneut den Systemdialog. `force` (Taste in den Einstellungen) fragt immer.
+    static func requestPermissions(force: Bool = true) {
+        guard force || !promptedThisLaunch else { return }
+        promptedThisLaunch = true
+        if !AXIsProcessTrusted() {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
     }
+
+    /// Hinweis, wenn die Berechtigung fehlt, obwohl der Schalter in den Systemeinstellungen an ist:
+    /// Dann gehört der Eintrag zu einem älteren Build mit anderer Signatur.
+    static let permissionHint = "OSKAR braucht die Berechtigung „Bedienungshilfen“ (Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen). Ist OSKAR dort schon eingeschaltet, gehört der Eintrag zu einem älteren Build: OSKAR mit „–“ entfernen, mit „+“ neu hinzufügen und OSKAR neu starten."
 
     /// Screenshot des Hauptbildschirms als JPEG-Base64.
     static func screenshot() async throws -> (base64: String, width: Int, height: Int) {
@@ -40,9 +52,16 @@ enum MacControl {
         return (jpeg.base64EncodedString(), config.width, config.height)
     }
 
+    /// Screenshot-Pixel → globale Bildschirmpunkte.
+    static func screenPoint(x: Double, y: Double) -> CGPoint { CGPoint(x: x * pointsPerPixel, y: y * pointsPerPixel) }
+
     static func click(x: Double, y: Double, double: Bool = false, right: Bool = false) throws {
+        try click(screenPoint: CGPoint(x: x * pointsPerPixel, y: y * pointsPerPixel), double: double, right: right)
+    }
+
+    /// Klick an globalen Bildschirmkoordinaten (Punkte, Ursprung oben links).
+    static func click(screenPoint p: CGPoint, double: Bool = false, right: Bool = false) throws {
         try requireAX()
-        let p = CGPoint(x: x * pointsPerPixel, y: y * pointsPerPixel)
         let down: CGEventType = right ? .rightMouseDown : .leftMouseDown
         let up: CGEventType = right ? .rightMouseUp : .leftMouseUp
         let button: CGMouseButton = right ? .right : .left
@@ -97,28 +116,10 @@ enum MacControl {
         }
     }
 
-    static func openApp(_ name: String) async throws -> String {
-        let ws = NSWorkspace.shared
-        let candidates = ["/Applications/\(name).app", "/System/Applications/\(name).app",
-                          "/System/Applications/Utilities/\(name).app"]
-        guard let path = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
-            throw err("App „\(name)“ nicht gefunden.")
-        }
-        try await ws.openApplication(at: URL(fileURLWithPath: path), configuration: .init())
-        return "\(name) geöffnet."
-    }
-
-    static func appleScript(_ source: String) throws -> String {
-        var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error { throw err("AppleScript-Fehler: \(error)") }
-        return result?.stringValue ?? "OK"
-    }
-
     private static func requireAX() throws {
         guard hasAccessibility else {
-            requestPermissions()
-            throw err("OSKAR braucht die Berechtigung „Bedienungshilfen“ (Systemeinstellungen → Datenschutz & Sicherheit).")
+            requestPermissions(force: false)
+            throw err(permissionHint)
         }
     }
 

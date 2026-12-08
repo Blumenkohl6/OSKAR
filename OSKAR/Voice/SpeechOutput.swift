@@ -16,6 +16,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     // Thorsten (Piper) – eigene Wiedergabe über AVAudioEngine
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    /// Verändert Tonhöhe/Tempo je nach Emotion des Satzes.
+    private let pitch = AVAudioUnitTimePitch()
+    /// Apple-Stimme: Startposition jedes Abschnitts im Gesamttext (für Schwarm-Emotionen) und letzter Abschnitt.
+    private var utteranceOffsets: [ObjectIdentifier: Int] = [:]
+    private var lastUtterance: ObjectIdentifier?
     private var engineFormat: AVAudioFormat?
     private var thorstenToken = UUID()
     private var thorstenActive = false
@@ -24,6 +29,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         super.init()
         synth.delegate = self
         engine.attach(player)
+        engine.attach(pitch)
         if Self.useThorsten(for: "de-DE") { ThorstenVoice.shared.prewarm() }
     }
 
@@ -45,7 +51,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         stop()
         // Wurde gerade eine andere App geöffnet: kurz warten, bis der Wechsel durch ist
         await BackgroundSpeech.waitAfterSwitch()
-        current = EmotionText(raw)
+        current = EmotionText(MarkdownText.speakable(raw)) // keine Rauten/Sternchen/Trennlinien vorlesen
         let text = current.plain
         guard !text.isEmpty else { return }
         if let first = current.emotion(at: 0) { SwarmSignal.shared.feel(first, hold: 600) }
@@ -60,15 +66,27 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             await speakThorsten(text)
             return
         }
-        let utterance = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(text, german: lang.hasPrefix("de")))
-        utterance.voice = Self.bestVoice(for: lang)
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02
-        utterance.pitchMultiplier = 0.95
-        utterance.postUtteranceDelay = 0.1
+        // Ein Abschnitt pro Emotion – jeder mit eigener Stimmlage.
+        let voice = Self.bestVoice(for: lang)
+        let chunks = Self.emotionChunks(current)
+        utteranceOffsets = [:]
+        var utterances: [AVSpeechUtterance] = []
+        for c in chunks {
+            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(c.text, german: lang.hasPrefix("de")))
+            u.voice = voice
+            let v = (c.emotion ?? .neutral).voice
+            // Apple-Stimmen reagieren schwächer auf die Tonhöhe → etwas verstärken.
+            u.pitchMultiplier = 0.95 * pow(2, v.pitchCents * 1.5 / 1200)
+            u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02 * v.rate
+            u.postUtteranceDelay = 0.05
+            utteranceOffsets[ObjectIdentifier(u)] = c.offset
+            utterances.append(u)
+        }
+        lastUtterance = utterances.last.map(ObjectIdentifier.init)
         SwarmSignal.shared.mode = .speaking
         await withCheckedContinuation { cont in
             continuation = cont
-            synth.speak(utterance)
+            for u in utterances { synth.speak(u) }
         }
     }
 
@@ -106,6 +124,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             pending = next < parts.count ? Task { [t = parts[next].text] in await ThorstenVoice.shared.synthesize(t) } : nil
             if let buf {
                 reached(parts[index].offset)
+                applyVoice(current.emotion(at: parts[index].offset))
                 let playStart = Date()
                 await play(buf, token: token)
                 #if DEBUG
@@ -135,7 +154,9 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         if engineFormat != buf.format {
             engine.stop()
             engine.disconnectNodeOutput(player)
-            engine.connect(player, to: engine.mainMixerNode, format: buf.format)
+            engine.disconnectNodeOutput(pitch)
+            engine.connect(player, to: pitch, format: buf.format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: buf.format)
             engineFormat = buf.format
         }
         if !engine.isRunning {
@@ -154,6 +175,29 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         await player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack)
         pulses.cancel()
         _ = token
+    }
+
+    /// Thorsten: Tonhöhe und Tempo für den nächsten Satz einstellen.
+    private func applyVoice(_ e: Emotion?) {
+        let v = (e ?? .neutral).voice
+        pitch.pitch = v.pitchCents
+        pitch.rate = v.rate
+        // Neutral: Effekt umgehen, damit die Stimme unverändert klar bleibt.
+        pitch.bypass = v.pitchCents == 0 && v.rate == 1
+    }
+
+    /// Text in Abschnitte gleicher Emotion zerlegen (Positionen in UTF-16, wie die Markierungen).
+    static func emotionChunks(_ t: EmotionText) -> [(offset: Int, emotion: Emotion?, text: String)] {
+        let ns = t.plain as NSString
+        var bounds = [0] + t.marks.map(\.offset).filter { $0 > 0 && $0 < ns.length } + [ns.length]
+        bounds = Array(Set(bounds)).sorted()
+        var out: [(offset: Int, emotion: Emotion?, text: String)] = []
+        for i in 0..<(bounds.count - 1) {
+            let piece = ns.substring(with: NSRange(location: bounds[i], length: bounds[i + 1] - bounds[i]))
+            guard !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            out.append((bounds[i], t.emotion(at: bounds[i]), piece))
+        }
+        return out.isEmpty ? [(0, t.emotion(at: 0), t.plain)] : out
     }
 
     /// Sätze mit ihrer Position im Text (für die Emotions-Markierungen).
@@ -179,6 +223,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func finish() {
+        lastUtterance = nil
         let wasSpeaking = continuation != nil || thorstenActive
         continuation?.resume()
         continuation = nil
@@ -274,13 +319,18 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
         let amount = Float.random(in: 0.45...0.9) * min(1, Float(range.length) / 6 + 0.4)
         let offset = range.location
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor in
             SwarmSignal.shared.pulse(amount)
-            self.reached(offset)
+            self.reached((self.utteranceOffsets[id] ?? 0) + offset)
         }
     }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finish() }
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in
+            // Bei mehreren Abschnitten erst nach dem letzten fertig melden.
+            if self.lastUtterance == nil || self.lastUtterance == id { self.finish() }
+        }
     }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in self.finish() }

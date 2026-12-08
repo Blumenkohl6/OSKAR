@@ -9,6 +9,12 @@ struct RootView: View {
     @State private var showInput = false
     @FocusState private var inputFocused: Bool
     @State private var browser = OskarBrowser.shared
+    @State private var gate = ConfirmGate.shared
+    @State private var inputHeight: CGFloat = 0
+    @AppStorage("chatHeight") private var chatHeight: Double = 460
+    @AppStorage("chatFontSize") private var chatFontSize: Double = 15
+    @AppStorage("chatFontDesign") private var chatFontDesign = "default"
+    private var chatStyle: ChatStyle { ChatStyle(size: chatFontSize, design: ChatStyle.design(chatFontDesign)) }
 
     private let accent = Color(red: 0.35, green: 0.65, blue: 1)
 
@@ -59,13 +65,15 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.3), value: browser.showSheet)
-        .alert("Erlauben?", isPresented: Binding(get: { browser.pendingConfirmation != nil },
-                                                set: { if !$0, browser.pendingConfirmation != nil { browser.answer(false) } })) {
-            Button("Erlauben") { browser.answer(true) }
-            Button("Nicht erlauben", role: .cancel) { browser.answer(false) }
-            Button("Selbst ansehen") { browser.answer(false); browser.showSheet = true }
+        .alert("Erlauben?", isPresented: Binding(get: { gate.pending != nil },
+                                                set: { if !$0, gate.pending != nil { gate.answer(false) } })) {
+            Button("Erlauben", role: .destructive) { gate.answer(true) }
+            Button("Nicht erlauben", role: .cancel) { gate.answer(false) }
+            if gate.offerBrowser {
+                Button("Selbst ansehen") { gate.answer(false); browser.showSheet = true }
+            }
         } message: {
-            Text(browser.pendingConfirmation ?? "")
+            Text(gate.pending ?? "")
         }
         .onAppear { if model.needsSetup { showSettings = true } }
         .contentShape(Rectangle())
@@ -141,16 +149,23 @@ struct RootView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(model.lines.suffix(12)) { line in
-                            bubble(line).id(line.id)
+                        ForEach(chatItems) { item in
+                            switch item {
+                            case .line(let line): bubble(line).id(item.id)
+                            case .steps(let steps):
+                                ToolStepsView(steps: steps, accent: accent,
+                                              active: model.isBusy && item.id == chatItems.last?.id)
+                                    .id(item.id)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: chatHeight)
                 .scrollIndicators(.hidden)
-                .onChange(of: model.lines) { _, l in
-                    withAnimation { proxy.scrollTo(l.last?.id, anchor: .bottom) }
+                .environment(\.chatStyle, chatStyle)
+                .onChange(of: model.lines) { _, _ in
+                    withAnimation { proxy.scrollTo(chatItems.last?.id, anchor: .bottom) }
                 }
             }
             }
@@ -160,46 +175,102 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.8), value: model.partial.isEmpty)
     }
 
+    /// Verlauf für die Anzeige: aufeinanderfolgende Werkzeugaufrufe werden zu einem Block zusammengefasst.
+    private enum ChatItem: Identifiable {
+        case line(ChatLine)
+        case steps([ChatLine])
+        var id: UUID {
+            switch self { case .line(let l): l.id; case .steps(let s): s[0].id }
+        }
+    }
+
+    private var chatItems: [ChatItem] {
+        var items: [ChatItem] = []
+        for line in model.lines.suffix(80) {
+            if line.role == .tool {
+                if case .steps(let s) = items.last { items[items.count - 1] = .steps(s + [line]) }
+                else { items.append(.steps([line])) }
+            } else {
+                items.append(.line(line))
+            }
+        }
+        return Array(items.suffix(24))
+    }
+
     private func bubble(_ line: ChatLine) -> some View {
-        HStack {
+        let copyable = line.role != .system
+        // Kopier-Symbol innen in der oberen Ecke: bei OSKAR rechts, bei eigenen Nachrichten links.
+        let corner: Alignment = line.role == .user ? .topLeading : .topTrailing
+        return HStack(alignment: .bottom) {
             if line.role == .user { Spacer(minLength: 40) }
-            styled(line)
-                .font(line.role == .system ? .caption : .callout)
-                .foregroundStyle(line.role == .system ? .white.opacity(0.5) : .white.opacity(0.92))
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(line.role == .user ? accent.opacity(0.22) : .white.opacity(line.role == .system ? 0.03 : 0.07),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .textSelection(.enabled)
+            Group {
+                if line.role == .oskar { oskarText(line.text) }
+                else { Text(line.text) }
+            }
+            .font(line.role == .system ? chatStyle.font(0.82) : chatStyle.font())
+            .foregroundStyle(line.role == .system ? .white.opacity(0.5) : .white.opacity(0.92))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            // Platz für das Symbol, damit es keinen Text überdeckt
+            .padding(line.role == .user ? .leading : .trailing, copyable ? 20 : 0)
+            .frame(minHeight: copyable ? 34 : nil)
+            .overlay(alignment: corner) {
+                if copyable {
+                    // Kopiert den reinen Text (ohne Emotions-Marken).
+                    CopyButton(text: line.role == .oskar ? EmotionText(line.text).plain : line.text)
+                        .padding(5)
+                }
+            }
+            .background(line.role == .user ? accent.opacity(0.22) : .white.opacity(line.role == .system ? 0.03 : 0.07),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .textSelection(.enabled)
             if line.role != .user { Spacer(minLength: 40) }
         }
     }
 
-    /// OSKAR-Antworten: Emotions-Tags werden als kleine farbige Markierung angezeigt statt als „[freude]“.
-    private func styled(_ line: ChatLine) -> Text {
-        guard line.role == .oskar else { return Text(line.text) }
-        let parsed = EmotionText(line.text)
-        guard !parsed.marks.isEmpty else { return Text(line.text) }
-        return parsed.segments.reduce(Text("")) { acc, seg in
-            var t = acc
-            if let e = seg.emotion {
-                let c = e.feel.tint
-                t = t + Text("◆ \(e.label) ")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(Color(red: Double(c.x) * 0.9, green: Double(c.y) * 0.9, blue: Double(c.z)))
-            }
-            return t + Text(seg.text)
-        }
+    /// OSKAR-Antworten: Markdown sauber dargestellt. Tags in eckigen Klammern werden nicht angezeigt –
+    /// sie steuern nur Schwarm und Stimmlage.
+    private func oskarText(_ raw: String) -> some View {
+        MarkdownText(text: EmotionText(raw).plain)
     }
 
     private var inputBar: some View {
-        HStack(spacing: 10) {
-            TextField("Frag OSKAR …", text: $input, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...4)
-                .focused($inputFocused)
-                .onSubmit(submit)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.white.opacity(0.08), in: Capsule())
+        HStack(alignment: .bottom, spacing: 10) {
+            // Wächst mit dem Text bis zu 8 Zeilen, danach scrollt das Feld vertikal.
+            // Return schickt ab, Shift+Return macht eine neue Zeile.
+            ZStack(alignment: .topLeading) {
+                // Unsichtbarer Messtext: bestimmt die Höhe des Editors.
+                Text(input.isEmpty ? " " : input + (input.hasSuffix("\n") ? " " : ""))
+                    .font(chatStyle.font())
+                    .padding(.horizontal, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inputHeight = $0 }
+
+                TextEditor(text: $input)
+                    .font(chatStyle.font())
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.automatic)
+                    .focused($inputFocused)
+                    .frame(height: min(max(inputHeight, lineHeight), lineHeight * 8))
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.shift) { return .ignored }
+                        submit()
+                        return .handled
+                    }
+
+                if input.isEmpty {
+                    Text("Frag OSKAR …")
+                        .font(chatStyle.font())
+                        .foregroundStyle(.white.opacity(0.35))
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 
             if !input.isEmpty {
                 circleButton("arrow.up", filled: true, label: "Senden", action: submit)
@@ -209,7 +280,11 @@ struct RootView: View {
         .padding(.top, 8)
     }
 
+    /// Höhe einer Zeile in der gewählten Chat-Schrift (für Mindest- und Maximalhöhe des Eingabefelds).
+    private var lineHeight: CGFloat { (chatFontSize * 1.3).rounded(.up) }
+
     private func submit() {
+        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let t = input
         input = ""
         model.submitTyped(t)

@@ -6,10 +6,27 @@ import UIKit
 #endif
 
 struct ChatLine: Identifiable, Equatable {
-    enum Role { case user, oskar, system }
-    let id = UUID()
+    enum Role { case user, oskar, system, tool }
+    let id: UUID
     let role: Role
     let text: String
+    /// Nur bei role == .tool: der Arbeitsschritt.
+    var step: ToolStep?
+
+    init(role: Role, text: String, id: UUID = UUID(), step: ToolStep? = nil) {
+        self.id = id; self.role = role; self.text = text; self.step = step
+    }
+}
+
+/// Ein Werkzeugaufruf, wie er im Verlauf erscheint.
+struct ToolStep: Equatable {
+    enum State: Equatable { case running, done, failed, denied }
+    let name: String
+    let input: JSON
+    var state: State = .running
+    var result = ""
+    let started = Date()
+    var duration: TimeInterval = 0
 }
 
 /// Zentrale App-Logik: verbindet Agent, Stimme, Schwarm und SafeWake.
@@ -32,11 +49,18 @@ final class AppModel {
 
     init() {
         agent.onStatus = { [weak self] s in self?.status = s }
+        ToolBox.onEvent = { [weak self] event in self?.record(event) }
         SafeWakeRunner.onBriefing = { [weak self] b, result in
             guard let self else { return }
             self.lastBriefing = b
             if !self.lines.contains(where: { $0.text == b.briefing }) {
                 self.lines.append(.init(role: .oskar, text: b.briefing))
+            }
+            if !result.isEmpty {
+                let ok = result.hasPrefix("Spiele „")
+                Task { await ToolBox.report("play_music", ["query": .string(b.song_query)]) {
+                    ok ? .text(result) : .error(result)
+                } }
             }
             self.lines.append(.init(role: .system, text: "\(result) – \(b.song_reason)"))
         }
@@ -199,6 +223,33 @@ final class AppModel {
         if SafeWakeTrigger.consumePending() { runSafeWake() }
     }
 
+    // MARK: Arbeitsschritte
+
+    /// Direktweg ausführen und als Arbeitsschritt im Verlauf zeigen.
+    private static func direct(_ tool: String, _ input: JSON, _ work: () async -> String) async -> String {
+        var text = ""
+        await ToolBox.report(tool, input) {
+            text = await work()
+            return text.hasPrefix("Fehler") ? .error(text) : .text(text)
+        }
+        return text
+    }
+
+    private func record(_ event: ToolBox.Event) {
+        switch event {
+        case .started(let id, let name, let input):
+            lines.append(.init(role: .tool, text: name, id: id, step: ToolStep(name: name, input: input)))
+        case .finished(let id, let out):
+            guard let i = lines.lastIndex(where: { $0.id == id }), var step = lines[i].step else { return }
+            let text = out.content.string
+                ?? (out.content.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n")
+            step.result = text.count > 2000 ? String(text.prefix(2000)) + " …" : text
+            step.state = !out.isError ? .done : text.hasPrefix("Abgebrochen: Der Nutzer") ? .denied : .failed
+            step.duration = Date().timeIntervalSince(step.started)
+            lines[i].step = step
+        }
+    }
+
     // MARK: Text & Sprache
 
     @discardableResult
@@ -208,36 +259,40 @@ final class AppModel {
         lines.append(.init(role: .user, text: text))
         // „Stopp die Nachwecker“ direkt ausführen
         if AlarmControl.matchesStop(text) {
-            let reply = AlarmControl.stopFollowUps()
+            let reply = await Self.direct("manage_alarms", ["action": "stop_followups"]) { AlarmControl.stopFollowUps() }
             lines.append(.init(role: .oskar, text: reply))
             if speak { await SpeechOutput.shared.speak(reply) }
             return reply
         }
         // „Timer auf 8 Minuten“ / „Weck mich in 20 Minuten“ – Uhrzeit selbst ausrechnen, nicht vom Modell
         if let req = AlarmControl.matchTimer(text) {
-            let reply = await AlarmControl.runTimer(req)
+            let reply = await Self.direct("manage_alarms", ["action": "set", "time": .string("in \(req.minutes) min")]) { await AlarmControl.runTimer(req) }
             lines.append(.init(role: .oskar, text: reply))
             if speak { await SpeechOutput.shared.speak(reply) }
             return reply
         }
         // Eindeutige Änderungen an Weckern direkt ausführen („SafeWake beim Wecker um 7 aus“, „nenn ihn Frühschicht“ …)
         if let e = AlarmControl.matchEdit(text) {
-            let reply = AlarmControl.confirm(await AlarmControl.run(action: e.action, time: e.time, repeatRule: e.repeatRule,
-                                                                    date: e.date, label: e.label, newTime: e.newTime))
+            let reply = AlarmControl.confirm(await Self.direct("manage_alarms", ["action": .string(e.action), "time": .string(e.time ?? "")]) {
+                await AlarmControl.run(action: e.action, time: e.time, repeatRule: e.repeatRule,
+                                       date: e.date, label: e.label, newTime: e.newTime)
+            })
             lines.append(.init(role: .oskar, text: reply))
             if speak { await SpeechOutput.shared.speak(reply) }
             return reply
         }
         // „Stell mir einen Wecker für morgen um 9“ direkt ausführen – zuverlässig ohne Modell
         if let req = AlarmControl.matchSet(text) {
-            let reply = await AlarmControl.runSet(req)
+            let reply = await Self.direct("manage_alarms", ["action": "set", "time": .string(req.time)]) { await AlarmControl.runSet(req) }
             lines.append(.init(role: .oskar, text: reply))
             if speak { await SpeechOutput.shared.speak(reply) }
             return reply
         }
         // „Merk dir …“ / „Vergiss …“ direkt ausführen – kurze Bestätigung
         if let mem = Memory.match(text) {
-            let reply = Memory.run(mem)
+            let memInput: JSON = { switch mem { case .remember(let t), .forget(let t): return ["text": .string(t)] } }()
+            let memTool = { if case .remember = mem { return "remember_fact" } else { return "forget_fact" } }()
+            let reply = await Self.direct(memTool, memInput) { Memory.run(mem) }
             lines.append(.init(role: .oskar, text: reply))
             if speak { await SpeechOutput.shared.speak(reply) } else {
                 SwarmSignal.shared.feel(.zuneigung, hold: 4)
@@ -251,7 +306,18 @@ final class AppModel {
             status = "♪"
             defer { isBusy = false; status = "" }
             SwarmSignal.shared.mode = .idle
-            if let problem = await cmd.run() {
+            let (tool, toolInput): (String, JSON) = {
+                switch cmd {
+                case .play(let q): return ("play_music", ["query": .string(q)])
+                case .control(let a): return ("music_control", ["action": .string(a)])
+                }
+            }()
+            var problem: String?
+            await ToolBox.report(tool, toolInput) {
+                problem = await cmd.run()
+                return problem.map { .error($0) } ?? .text("Erledigt.")
+            }
+            if let problem {
                 lines.append(.init(role: .system, text: problem))
                 if speak { await SpeechOutput.shared.speak(problem) }
                 return problem
@@ -261,9 +327,20 @@ final class AppModel {
         isBusy = true
         status = "Denke nach …"
         SwarmSignal.shared.mode = .thinking
-        defer { isBusy = false; status = "" }
+        let firstLine = lines.count
+        var finalAnswer = ""
+        defer {
+            isBusy = false; status = ""
+            // Aus längeren oder holprigen Abläufen lernen (im Hintergrund, blockiert nichts).
+            let steps = lines[min(firstLine, lines.count)...].compactMap(\.step)
+            if Lessons.worthLearning(steps) {
+                let task = text, answer = finalAnswer
+                Task { await Lessons.learn(task: task, steps: steps, answer: answer) }
+            }
+        }
         do {
             ToolBox.callsThisTurn = []
+            ToolBox.signaturesThisTurn = []
             AlarmControl.setThisTurn = []
             var answer = try await agent.ask(text)
             // Behauptet das Modell, einen Wecker bearbeitet zu haben, ohne das Werkzeug zu benutzen? Dann nachhaken.
@@ -287,6 +364,7 @@ final class AppModel {
                     return ""
                 }
             }
+            finalAnswer = answer
             lines.append(.init(role: .oskar, text: answer))
             if speak {
                 await SpeechOutput.shared.speak(answer)
@@ -305,7 +383,8 @@ final class AppModel {
     }
 
     func submitTyped(_ text: String) {
-        Task { await send(text, speak: voiceMode) }
+        // Auch getippte Fragen werden vorgelesen – abschaltbar unter Einstellungen → Stimme.
+        Task { await send(text, speak: voiceMode || UserDefaults.standard.object(forKey: "speakTypedReplies") as? Bool ?? true) }
     }
 
     private(set) var isListening = false
