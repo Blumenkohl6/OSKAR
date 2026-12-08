@@ -25,7 +25,7 @@ struct ClaudeClient: Sendable {
 
     /// Sendet eine Anfrage und gibt die rohe JSON-Antwort zurück.
     func send(system: String, messages: [JSON], tools: [JSON] = [], outputSchema: JSON? = nil,
-              maxTokens: Int = 16000) async throws -> JSON {
+              maxTokens: Int = 16000, toolChoiceNone: Bool = false) async throws -> JSON {
         guard !apiKey.isEmpty else { throw ClientError.missingKey }
 
         var outputConfig: [String: JSON] = ["effort": .string(effort)]
@@ -44,6 +44,7 @@ struct ClaudeClient: Sendable {
             "fallbacks": "default",
         ]
         if !tools.isEmpty { body["tools"] = .array(tools) }
+        if toolChoiceNone, !tools.isEmpty { body["tool_choice"] = ["type": "none"] }
 
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "POST"

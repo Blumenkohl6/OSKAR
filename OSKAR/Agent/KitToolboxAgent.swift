@@ -32,8 +32,10 @@ final class KitToolboxAgent {
         let f = DateFormatter(); f.locale = Locale(identifier: Prefs.language); f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
         history.append(["role": "user", "content": .string("[Jetzt: \(f.string(from: Date())); \(DayContext.line())]\n\(text)")])
         do {
-            for _ in 0..<15 {
-                let message = try await complete()
+            for round in 0...OskarAgent.stepBudget {
+                let wrapUp = round == OskarAgent.stepBudget
+                if wrapUp { history.append(["role": "user", "content": .string(OskarAgent.wrapUpNote)]) }
+                let message = try await complete(withTools: wrapUp ? false : Prefs.kitToolsEnabled)
                 history.append(message)
                 guard let calls = message["tool_calls"]?.array, !calls.isEmpty else {
                     let answer = message["content"]?.string ?? ""
@@ -50,7 +52,7 @@ final class KitToolboxAgent {
                                     "content": .string(out.isError ? "Fehler: \(text)" : text)])
                 }
             }
-            return "Das hat zu viele Schritte gebraucht – ich habe abgebrochen."
+            return "Ich bin noch nicht ganz fertig geworden. Sag „mach weiter“, dann setze ich genau dort fort."
         } catch {
             history.removeSubrange(checkpoint...)
             throw error

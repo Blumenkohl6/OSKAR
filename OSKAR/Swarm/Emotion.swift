@@ -43,6 +43,21 @@ enum Emotion: String, CaseIterable, Sendable {
         }
     }
 
+    /// Stimmlage: Tonhöhe in Cent (100 = ein Halbton) und Sprechtempo. Bewusst dezent – soll natürlich klingen.
+    var voice: (pitchCents: Float, rate: Float) {
+        switch self {
+        case .neutral: (0, 1.0)
+        case .freude: (60, 1.04)
+        case .begeistert: (110, 1.08)
+        case .ruhe: (-40, 0.93)
+        case .zuneigung: (25, 0.96)
+        case .neugierig: (45, 1.02)
+        case .ueberrascht: (95, 1.05)
+        case .besorgt: (-30, 0.95)
+        case .traurig: (-85, 0.9)
+        }
+    }
+
     /// Antwort-Marker für „Aktion erledigt, nichts sagen“.
     static let silentMarker = "[still]"
     static let silentHint = """
@@ -140,7 +155,10 @@ struct EmotionText {
 
     func emotion(at offset: Int) -> Emotion? { marks.last { $0.offset <= offset }?.emotion }
 
-    private static let regex = try! NSRegularExpression(pattern: #"\[\s*([A-Za-zÄÖÜäöüß]+)\s*\]"#)
+    /// Jede Regie-Anweisung in eckigen Klammern („[freude]“, „[lacht]“, „[still]“, „[kurze Pause]“) – aber keine
+    /// Markdown-Links „[Text](url)“ und keine Häkchen „[x]“. Bekannte Emotionen steuern Schwarm und Stimme,
+    /// alles andere wird nur entfernt; angezeigt oder vorgelesen wird nichts davon.
+    private static let regex = try! NSRegularExpression(pattern: #"\[\s*([A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß \-]{1,30}?)\s*\](?!\()"#)
 
     init(_ raw: String) {
         let ns = raw as NSString
@@ -158,8 +176,11 @@ struct EmotionText {
             pending = nil
         }
         for m in Self.regex.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
-            guard let e = Emotion.from(tag: ns.substring(with: m.range(at: 1))) else { continue }
             appendText(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
+            guard let e = Emotion.from(tag: ns.substring(with: m.range(at: 1))) else {
+                cursor = m.range.location + m.range.length // unbekannte Anweisung: einfach weglassen
+                continue
+            }
             if pending != nil { segments.append((pending, "")) }
             pending = e
             marks.append(((plain as NSString).length, e))

@@ -79,7 +79,7 @@ struct SafeWakeView: View {
 
                 if let b = model.lastBriefing {
                     Section("Letztes Briefing") {
-                        Text(b.briefing).font(.callout)
+                        Text(EmotionText(b.briefing).plain).font(.callout)
                         if !b.song_query.isEmpty {
                             Label(b.song_query, systemImage: "music.note")
                             Text(b.song_reason).font(.caption).foregroundStyle(.secondary)

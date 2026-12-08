@@ -72,22 +72,45 @@ enum ToolBox {
                  ["url": str("Vollständige URL")], required: ["url"]),
         ]
         #if os(macOS)
+        tools.append(tool("run_shortcut", "Führt einen Kurzbefehl (Apple Shortcuts) des Nutzers aus und liefert sein Ergebnis. Brücke zu allem, was Kurzbefehle können: HomeKit, iPhone-Funktionen, Fokus, Apps mit App Intents. Mit action=list zuerst die vorhandenen Namen holen.",
+                          ["action": str("run (Standard) oder list"),
+                           "name": str("Bei run: exakter Name des Kurzbefehls"),
+                           "input": str("Optional: Text, der dem Kurzbefehl als Eingabe übergeben wird")], required: []))
         if Prefs.computerControl {
             tools += [
-                tool("mac_screenshot", "Macht einen Screenshot des Mac-Bildschirms (1280 px breit). Vor jedem Klick nutzen, um Koordinaten zu bestimmen.", [:], required: []),
-                tool("mac_click", "Klickt an Pixel-Koordinaten des letzten Screenshots.",
+                tool("mac_apps", "Apps auf dem Mac: 'open' startet/aktiviert eine App (auch deutsche Namen wie 'Notizen', 'Erinnerungen', 'Systemeinstellungen'), 'activate' holt eine laufende App nach vorne, 'running' listet laufende Apps, 'installed' sucht installierte Apps.",
+                     ["action": str("Eins von: open, activate, running, installed"),
+                      "name": str("Bei open/activate: App-Name; bei installed optional Filter")], required: ["action"]),
+                tool("mac_ui", "Bedient JEDE Mac-App über die Bedienungshilfen – bevorzugter Weg für Apps ohne eigenes Werkzeug. 'inspect' liefert die Bedienelemente des vordersten Fensters als nummerierte Liste [n] mit Texten und Werten (damit liest du auch Inhalte). Danach 'press' (Taste/Zeile/Link/Tab), 'set_text' (Feld füllen, optional abschicken), 'read' (vollständiger Text eines Elements) über die Nummer. 'menu' wählt Menüpunkte, z. B. path='Ablage > Neue Notiz'; ohne path bzw. mit nur dem Menünamen werden die Einträge gelistet. Nummern gelten nur für die letzte inspect-Liste – nach Aktionen, die das Fenster ändern, erneut inspect.",
+                     ["action": str("Eins von: inspect, press, set_text, read, menu"),
+                      "app": str("Optional: Name der Ziel-App (Standard: vorderste App außer OSKAR)"),
+                      "ref": num("Bei press/set_text/read: Element-Nummer aus inspect"),
+                      "text": str("Bei set_text: einzutragender Text (ersetzt den Inhalt)"),
+                      "submit": bool("Bei set_text: danach Enter drücken"),
+                      "path": str("Bei menu: Menüpfad mit '>' getrennt")], required: ["action"]),
+                tool("mac_notes", "Apple Notizen direkt (schneller als die Oberfläche): 'search' durchsucht Titel und Inhalt, 'list' zeigt die zuletzt geänderten, 'folders' listet Ordner, 'read' liest eine Notiz vollständig, 'create' legt eine an, 'append' hängt Text an, 'show' öffnet sie in der Notizen-App. Löschen nur nach Rückfrage über mac_ui.",
+                     ["action": str("Eins von: search, list, folders, read, create, append, show"),
+                      "query": str("Bei search: Suchbegriff"),
+                      "id": str("Bei read/append/show: id aus search/list (bevorzugt)"),
+                      "title": str("Bei create: Titel; bei read/append/show alternativ zur id: Teil des Titels"),
+                      "text": str("Bei create: Inhalt; bei append: anzuhängender Text"),
+                      "folder": str("Optional: Ordnername (bei list/search/create)")], required: ["action"]),
+                tool("mac_screenshot", "Macht einen Screenshot des Mac-Bildschirms (1280 px breit). Für Inhalte, die mac_ui nicht erfasst (Bilder, Canvas, Spiele, Webinhalte in fremden Apps), und zur Sichtkontrolle.", [:], required: []),
+                tool("mac_click", "Klickt an Pixel-Koordinaten des letzten Screenshots. Nur, wenn mac_ui das Element nicht kennt.",
                      ["x": num("x im Screenshot"), "y": num("y im Screenshot"),
                       "double": bool("Doppelklick"), "right": bool("Rechtsklick")], required: ["x", "y"]),
                 tool("mac_type", "Tippt Text an der aktuellen Cursorposition.", ["text": str("Text")], required: ["text"]),
-                tool("mac_key", "Drückt eine Tastenkombination, z. B. 'cmd+space', 'return', 'cmd+w'.",
+                tool("mac_key", "Drückt eine Tastenkombination, z. B. 'cmd+space', 'return', 'cmd+w', 'cmd+f'.",
                      ["combo": str("Tastenkombination")], required: ["combo"]),
                 tool("mac_scroll", "Scrollt vertikal. Positiv = nach unten.", ["lines": num("Zeilen")], required: ["lines"]),
-                tool("mac_open_app", "Öffnet eine Mac-App nach Namen, z. B. 'Safari', 'Mail', 'Notizen'.",
-                     ["name": str("App-Name wie im Programme-Ordner")], required: ["name"]),
-                tool("mac_applescript", "Führt AppleScript aus, um Apps direkt zu steuern (zuverlässiger als Klicks, wo möglich).",
+                tool("mac_applescript", "Führt AppleScript aus – ideal für skriptfähige Apps (Mail, Kalender, Finder, Safari, Musik, Kontakte, Erinnerungen, Pages, Numbers, Keynote, Microsoft Office …) und 'do shell script'. Liefert das Ergebnis als Text.",
                      ["script": str("AppleScript-Quelltext")], required: ["script"]),
             ]
         }
+        #else
+        tools.append(tool("run_shortcut", "Startet einen Kurzbefehl (Apple Shortcuts) des Nutzers über die Kurzbefehle-App – Brücke zu Apps und Gerätefunktionen, die OSKAR sonst nicht steuern kann (HomeKit, Fokus, App Intents). Das Ergebnis kommt nicht zurück.",
+                          ["name": str("Exakter Name des Kurzbefehls"),
+                           "input": str("Optional: Text als Eingabe")], required: ["name"]))
         #endif
         return tools
     }
@@ -112,6 +135,9 @@ enum ToolBox {
         case "show_places": return "Zeige es auf der Karte …"
         case "open_app": return "Öffne die App …"
         case "mac_screenshot": return "Schaue auf den Bildschirm …"
+        case "mac_notes": return "Schaue in deine Notizen …"
+        case "mac_ui": return "Bediene die App …"
+        case "run_shortcut": return "Starte Kurzbefehl …"
         default: return name.hasPrefix("mac_") ? "Bediene den Mac …" : "Arbeite …"
         }
     }
@@ -119,9 +145,72 @@ enum ToolBox {
     /// Werkzeuge, die seit der letzten Nutzernachricht aufgerufen wurden (für die Behauptungs-Prüfung).
     static var callsThisTurn: [String] = []
 
+    /// Meldet jeden Werkzeugaufruf an die Oberfläche (Chat-Verlauf zeigt ihn als Arbeitsschritt).
+    enum Event {
+        case started(id: UUID, name: String, input: JSON)
+        case finished(id: UUID, output: ToolOutput)
+    }
+    static var onEvent: ((Event) -> Void)?
+
+    /// Einziger Einstieg für alle Gehirne: Sicherheitsprüfung, Ausführung, Meldung an den Verlauf.
     static func run(_ name: String, input: JSON) async -> ToolOutput {
+        let input = normalized(name, input)
+        let id = UUID()
+        onEvent?(.started(id: id, name: name, input: input))
+        var out = await perform(name, input: input)
+        onEvent?(.finished(id: id, output: out))
+        // Dreht sich das Modell im Kreis (gleicher Aufruf zum dritten Mal)? Dann deutlich darauf hinweisen.
+        let signature = name + input.prettyString
+        signaturesThisTurn.append(signature)
+        if signaturesThisTurn.filter({ $0 == signature }).count >= 3, let text = out.content.string {
+            out.content = .string(text + "\n[Hinweis: Diesen Aufruf hast du jetzt mehrfach identisch gemacht. Wähle einen anderen Weg.]")
+        }
+        return out
+    }
+    static var signaturesThisTurn: [String] = []
+
+    /// Häufige Fehlbenennungen kleinerer Modelle auf die echten Aktionen abbilden (spart Fehlversuche).
+    private static func normalized(_ name: String, _ input: JSON) -> JSON {
+        guard name == "mac_ui", case .object(var o) = input, let a = o["action"]?.string?.lowercased() else { return input }
+        let map = ["type": "set_text", "fill": "set_text", "enter_text": "set_text", "input": "set_text", "write": "set_text",
+                   "click": "press", "tap": "press", "select": "press", "open": "press",
+                   "list": "inspect", "describe": "inspect", "read_window": "inspect", "look": "inspect", "snapshot": "inspect"]
+        if let real = map[a] { o["action"] = .string(real) }
+        return .object(o)
+    }
+
+    #if os(macOS)
+    /// Nach einer Aktion den neuen Fensterzustand gleich mitliefern – spart den separaten „Fenster lesen“-Schritt.
+    private static func afterAction(_ message: String, wait: Int = 350) async -> String {
+        try? await Task.sleep(for: .milliseconds(wait))
+        guard let state = try? MacUI.inspect(app: nil) else { return message }
+        return message + "\n\nFenster jetzt (Nummern gelten ab sofort):\n" + state
+    }
+    #endif
+
+    /// Für Direktwege ohne Modell (Musik-, Wecker-, Merk-Befehle, Briefing): Aktion als Arbeitsschritt im Verlauf zeigen.
+    /// Keine Rückfrage – der Nutzer hat den Befehl ausdrücklich selbst gegeben.
+    @discardableResult
+    static func report(_ name: String, _ input: JSON, _ work: () async -> ToolOutput) async -> ToolOutput {
+        let id = UUID()
+        onEvent?(.started(id: id, name: name, input: input))
+        let out = await work()
+        onEvent?(.finished(id: id, output: out))
+        return out
+    }
+
+    private static func perform(_ name: String, input: JSON) async -> ToolOutput {
         SpotifyService.log("Werkzeug \(name): \(input.prettyString.replacingOccurrences(of: "\n", with: " "))")
         callsThisTurn.append(name)
+        // Destruktives oder Unumkehrbares nur nach ausdrücklicher Erlaubnis im Popup – gilt für alle Gehirne.
+        if let question = Safety.question(for: name, input: input) {
+            guard await ConfirmGate.shared.ask(question) else {
+                return .error("Abgebrochen: Der Nutzer hat das nicht erlaubt (\(question.prefix(120))). Versuche es nicht auf anderem Weg; sag kurz, dass du es gelassen hast.")
+            }
+            #if os(macOS)
+            try? await Task.sleep(for: .milliseconds(350)) // Ziel-App ist nach dem Popup wieder vorne
+            #endif
+        }
         do {
             switch name {
             case "get_calendar_events":
@@ -165,6 +254,12 @@ enum ToolBox {
                 return .text(await AppLauncher.navigate(to: input["destination"]?.string ?? "", app: input["app"]?.string ?? "auto",
                                                         mode: input["mode"]?.string ?? "driving"))
             case "open_app":
+                #if os(macOS)
+                // Ohne Aktion lieber die echte Mac-App starten (kennt jede installierte App, auch „Notizen“).
+                if (input["text"]?.string ?? "").isEmpty, let r = try? await MacApps.open(input["app"]?.string ?? "") {
+                    return .text(r)
+                }
+                #endif
                 let r = await AppLauncher.openApp(input["app"]?.string ?? "", text: input["text"]?.string)
                 return r.hasPrefix("Fehler") ? .error(r) : .text(r)
             case "browser":
@@ -199,15 +294,61 @@ enum ToolBox {
                                      double: input["double"]?.bool ?? false, right: input["right"]?.bool ?? false)
                 return .text("Geklickt.")
             case "mac_type":
-                try MacControl.type(input["text"]?.string ?? ""); return .text("Getippt.")
+                try MacControl.type(input["text"]?.string ?? ""); return .text(await afterAction("Getippt."))
             case "mac_key":
-                try MacControl.key(input["combo"]?.string ?? ""); return .text("Gedrückt.")
+                try MacControl.key(input["combo"]?.string ?? ""); return .text(await afterAction("Gedrückt: \(input["combo"]?.string ?? "")."))
             case "mac_scroll":
                 try MacControl.scroll(dy: input["lines"]?.int ?? 3); return .text("Gescrollt.")
-            case "mac_open_app":
-                return .text(try await MacControl.openApp(input["name"]?.string ?? ""))
+            case "mac_apps":
+                let name = input["name"]?.string ?? ""
+                switch input["action"]?.string ?? "open" {
+                case "open": return .text(await afterAction(try await MacApps.open(name), wait: 600))
+                case "activate": return .text(await afterAction(try MacApps.activate(name)))
+                case "running": return .text(MacApps.running())
+                case "installed": return .text(MacApps.installed(matching: name))
+                default: return .error("Unbekannte Aktion. Erlaubt: open, activate, running, installed.")
+                }
+            case "mac_ui":
+                let app = input["app"]?.string
+                let ref = input["ref"]?.int ?? Int(input["ref"]?.string ?? "") ?? 0
+                switch input["action"]?.string ?? "inspect" {
+                case "inspect": return .text(try MacUI.inspect(app: app))
+                case "press":
+                    return .text(await afterAction(try MacUI.press(ref)))
+                case "set_text":
+                    // Ohne Nummer: ins gerade fokussierte Eingabefeld schreiben.
+                    let target = ref > 0 ? ref : try MacUI.focusedRef(app: app)
+                    return .text(await afterAction(try await MacUI.setText(target, input["text"]?.string ?? "",
+                                                                         submit: input["submit"]?.bool ?? false)))
+                case "read": return .text(try MacUI.read(ref))
+                case "menu":
+                    let path = input["path"]?.string ?? ""
+                    let r = try await MacUI.menu(app: app, path: path)
+                    // Reines Auflisten eines Menüs ändert nichts am Fenster.
+                    return .text(path.contains(">") || path.contains("›") ? await afterAction(r) : r)
+                default: return .error("Unbekannte Aktion. Erlaubt: inspect, press, set_text, read, menu.")
+                }
+            case "mac_notes":
+                return .text(try await MacNotes.run(action: input["action"]?.string ?? "search", query: input["query"]?.string,
+                                                    id: input["id"]?.string, title: input["title"]?.string,
+                                                    text: input["text"]?.string, folder: input["folder"]?.string))
             case "mac_applescript":
-                return .text(try MacControl.appleScript(input["script"]?.string ?? ""))
+                return .text(try await MacScript.appleScript(input["script"]?.string ?? ""))
+            case "run_shortcut":
+                if input["action"]?.string == "list" { return .text(try await MacScript.listShortcuts()) }
+                guard let n = input["name"]?.string, !n.isEmpty else { return .error("Name des Kurzbefehls fehlt.") }
+                return .text(try await MacScript.runShortcut(n, input: input["input"]?.string))
+            #else
+            case "run_shortcut":
+                guard let n = input["name"]?.string, !n.isEmpty else { return .error("Name des Kurzbefehls fehlt.") }
+                var c = URLComponents(string: "shortcuts://run-shortcut")!
+                c.queryItems = [URLQueryItem(name: "name", value: n)]
+                if let t = input["input"]?.string, !t.isEmpty {
+                    c.queryItems! += [URLQueryItem(name: "input", value: "text"), URLQueryItem(name: "text", value: t)]
+                }
+                guard let url = c.url else { return .error("Ungültiger Name.") }
+                BackgroundSpeech.hold()
+                return await UIApplication.shared.open(url) ? .text("Kurzbefehl „\(n)“ gestartet.") : .error("Kurzbefehle-App nicht verfügbar.")
             #endif
             default:
                 return .error("Unbekanntes Werkzeug \(name).")

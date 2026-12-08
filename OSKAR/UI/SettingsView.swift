@@ -21,6 +21,10 @@ struct SettingsView: View {
     @State private var language = Prefs.language
     @State private var modelID = Prefs.model
     @State private var computerControl = Prefs.computerControl
+    @AppStorage("speakTypedReplies") private var speakTypedReplies = true
+    @AppStorage("chatHeight") private var chatHeight: Double = 460
+    @AppStorage("chatFontSize") private var chatFontSize: Double = 15
+    @AppStorage("chatFontDesign") private var chatFontDesign = "default"
     @State private var musicVisualizer = Prefs.musicVisualizer
     @State private var voiceID = Prefs.voiceID
     @AppStorage("ringSound1") private var ring1 = AlarmSound.sanft.rawValue
@@ -128,6 +132,7 @@ struct SettingsView: View {
                     Text(SpeechOutput.voiceSummary())
                         .font(.footnote.monospaced())
                     Button("Stimme testen") { testVoice() }
+                    Toggle("Antworten auf getippte Fragen vorlesen", isOn: $speakTypedReplies)
                     NavigationLink("Aussprache von Namen und Wörtern") { PronunciationView() }
                     if SpeechOutput.onlyBasicVoices(for: language) && !SpeechOutput.useThorsten(for: language) {
                         Label("Nur einfache Stimmen installiert – lade eine bessere (kostenlos), siehe unten.",
@@ -199,10 +204,48 @@ struct SettingsView: View {
                 Section {
                     Toggle("OSKAR darf den Mac bedienen", isOn: $computerControl)
                     Button("Berechtigungen anfragen") { MacControl.requestPermissions() }
+                    Label(MacControl.hasAccessibility ? "Bedienungshilfen erlaubt" : "Bedienungshilfen fehlen – ist OSKAR in den Systemeinstellungen schon an, dort mit „–“ entfernen und neu hinzufügen",
+                          systemImage: MacControl.hasAccessibility ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(MacControl.hasAccessibility ? .green : .orange)
                 } header: { Text("Computersteuerung") } footer: {
-                    Text("Erlaubt Screenshots, Mausklicks, Tastatureingaben und AppleScript. Benötigt „Bildschirmaufnahme“ und „Bedienungshilfen“.")
+                    Text("OSKAR bedient dann jede App selbstständig: Fenster lesen und bedienen (Bedienungshilfen), Menüs, Notizen durchsuchen und bearbeiten, AppleScript, Screenshots, Maus und Tastatur. Benötigt „Bedienungshilfen“ und „Bildschirmaufnahme“; beim ersten Zugriff auf eine App fragt macOS zusätzlich nach „Automation“.")
                 }
                 #endif
+
+                Section {
+                    LabeledContent("Höhe des Chats") {
+                        HStack {
+                            Slider(value: $chatHeight, in: 240...900, step: 20)
+                            Text("\(Int(chatHeight)) pt").monospacedDigit().foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
+                        }
+                    }
+                    LabeledContent("Schriftgröße") {
+                        HStack {
+                            Slider(value: $chatFontSize, in: 11...26, step: 1)
+                            Text("\(Int(chatFontSize)) pt").monospacedDigit().foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
+                        }
+                    }
+                    Picker("Schriftart", selection: $chatFontDesign) {
+                        ForEach(ChatStyle.designs, id: \.key) { d in
+                            Text(d.label).font(.system(.body, design: d.design)).tag(d.key)
+                        }
+                    }
+                    Text("So sieht OSKARs Antwort aus – **fett**, *kursiv* und `Code`.")
+                        .font(ChatStyle(size: chatFontSize, design: ChatStyle.design(chatFontDesign)).font())
+                        .foregroundStyle(.secondary)
+                    Button("Zurücksetzen") { chatHeight = 460; chatFontSize = 15; chatFontDesign = "default" }
+                } header: { Text("Darstellung") } footer: {
+                    Text("Gilt für den Chat-Verlauf und das Eingabefeld; Änderungen wirken sofort.")
+                }
+
+                Section {
+                    NavigationLink { LessonsView() } label: {
+                        Label("Gelernte Abläufe", systemImage: "graduationcap")
+                    }
+                } footer: {
+                    Text("Nach längeren oder holprigen Aufgaben merkt sich OSKAR knappe Vorgehens-Regeln, damit es beim nächsten Mal schneller geht. Nur Abläufe, keine Inhalte – alles bleibt auf dem Gerät.")
+                }
 
                 Section {
                     Button { save(); showExportSheet = true } label: {

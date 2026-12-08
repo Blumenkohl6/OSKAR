@@ -48,7 +48,7 @@ Weckern, die prüfen, ob du wirklich aufgestanden bist, und einem lebendigen 3D-
 | **Spotify** | Suche, Wiedergabe und Steuerung über Web-API und iOS-SDK, auch aus dem Sperrbildschirm nach dem Briefing. |
 | **Persönlichkeit** | Charakter, Ton und Wissen über dich frei einstellbar; Gedächtnis für Fakten. Profil inkl. Schlüssel verschlüsselt exportieren/importieren. |
 | **Lautlos sprechen** | Lippenlesen über die Frontkamera ([SilentSpeechKit](Packages/SilentSpeechKit)): eigene Sätze anlernen, **freies englisches Lippenlesen komplett auf dem Gerät** oder Deutsch über einen lokalen Server. |
-| **Mac** | Vollbild, Computersteuerung (Screenshot, Klicks, Tastatur, AppleScript) – in den Einstellungen freizuschalten. |
+| **Mac** | Vollbild und Computersteuerung: OSKAR bedient jede App selbstständig – Fenster über die Bedienungshilfen lesen und bedienen, Menüs, Apple Notizen durchsuchen/lesen/anlegen, AppleScript, Kurzbefehle, notfalls Screenshot und Klicks. In den Einstellungen freizuschalten. |
 
 ## Schnellstart
 
