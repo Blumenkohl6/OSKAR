@@ -48,28 +48,53 @@ public final class EnglishLipReader: @unchecked Sendable {
     }
 
     /// Einmal mit einem Dummy-Video rechnen, damit die GPU-Programme übersetzt und gecacht sind.
-    public func warmUp() {
+    /// - Parameter decoder: auch die Textsuche vorbereiten (nur für freies englisches Lesen nötig).
+    public func warmUp(decoder: Bool = true) {
         let n = 60
-        _ = try? decode(MouthClip(gray: Data(repeating: 128, count: n * MouthClip.size * MouthClip.size), count: n, fps: Self.fps))
+        let clip = MouthClip(gray: Data(repeating: 128, count: n * MouthClip.size * MouthClip.size), count: n, fps: Self.fps)
+        _ = try? encode(clip)
+        if decoder { _ = try? decode(clip) }
     }
 
     // MARK: Ablauf
 
-    func decode(_ clip: MouthClip) throws -> String {
+    /// Was das Netz im Mundbild sieht – ein Merkmalsvektor pro Bild (25 Bilder/s), für den Vergleich angelernter Sätze.
+    /// Nur der Encoder, ohne Textsuche: auf dem Mac Bruchteile einer Sekunde.
+    public func embed(_ clip: MouthClip) async throws -> VisualTrack? {
+        try await Task.detached(priority: .userInitiated) { try self.encode(clip) }.value
+    }
+
+    func encode(_ clip: MouthClip) throws -> VisualTrack? {
         lock.lock(); defer { lock.unlock() }
+        guard let frames = try Self.input(clip) else { return nil }
+        let enc = try encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: ["frames": frames]))
+        guard let encoded = enc.featureValue(for: "encoded")?.multiArrayValue else { return nil }
+        let v = Self.floats(encoded)
+        let n = v.count / Self.dim
+        return n > 0 ? VisualTrack(vectors: v, count: n, dim: Self.dim) : nil
+    }
+
+    /// Mundbilder als Netz-Eingabe: auf 25 Bilder/s umgerechnet (wie im Training), höchstens 8 s, normiert.
+    static func input(_ clip: MouthClip) throws -> MLMultiArray? {
         let side = MouthClip.size, px = side * side
-        // Auf 25 Bilder/s umrechnen (Training), höchstens 8 s
-        let n = min(Self.maxFrames, Int((Double(clip.count) / max(clip.fps, 1) * Self.fps).rounded()))
-        guard n >= 8 else { return "" }
+        let n = min(maxFrames, Int((Double(clip.count) / max(clip.fps, 1) * fps).rounded()))
+        guard n >= 8 else { return nil }
         let frames = try MLMultiArray(shape: [1, NSNumber(value: n), 1, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
         let fp = frames.dataPointer.assumingMemoryBound(to: Float.self)
         clip.gray.withUnsafeBytes { raw in
             let g = raw.bindMemory(to: UInt8.self)
             for i in 0..<n {
-                let src = min(clip.count - 1, Int((Double(i) + 0.5) * clip.fps / Self.fps))
-                for k in 0..<px { fp[i * px + k] = (Float(g[src * px + k]) / 255 - Self.mean) / Self.std }
+                let src = min(clip.count - 1, Int((Double(i) + 0.5) * clip.fps / fps))
+                for k in 0..<px { fp[i * px + k] = (Float(g[src * px + k]) / 255 - mean) / std }
             }
         }
+        return frames
+    }
+
+    func decode(_ clip: MouthClip) throws -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard let frames = try Self.input(clip) else { return "" }
+        let n = frames.shape[1].intValue
         let enc = try encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: ["frames": frames]))
         guard let encoded = enc.featureValue(for: "encoded")?.multiArrayValue,
               let ctcArr = enc.featureValue(for: "ctc")?.multiArrayValue else { return "" }

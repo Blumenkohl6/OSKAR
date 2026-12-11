@@ -27,12 +27,24 @@ public final class SilentSpeech {
     public let listener = SilentSpeechListener()
     /// Optionaler Lippenlese-Dienst für freien Text (alles, was nicht angelernt ist).
     public var server: LipReadingServer? {
-        didSet { listener.recordsVideo = server != nil }
+        didSet { updateListener() }
     }
 
     /// Freies englisches Lippenlesen auf dem Gerät (hat Vorrang vor `server`).
     public var englishReader: EnglishLipReader? {
-        didSet { listener.recordsMouth = englishReader != nil }
+        didSet { updateListener() }
+    }
+
+    /// Lippenlese-Netz als Merkmalsgeber für angelernte Sätze – macht die Erkennung deutlich trennschärfer.
+    /// Funktioniert für jede Sprache (verglichen werden Mundbewegungen, nicht Wörter).
+    public var encoder: EnglishLipReader? {
+        didSet { updateListener() }
+    }
+
+    private func updateListener() {
+        listener.recordsVideo = server != nil
+        listener.recordsMouth = englishReader != nil || encoder != nil
+        listener.allowsLongPauses = readsFreeText
     }
 
     /// Ist freies Lippenlesen (Gerät oder Dienst) eingerichtet?
@@ -44,10 +56,13 @@ public final class SilentSpeech {
         public let text: String?
         /// Was ausgeführt werden soll: angelernter Satz hat Vorrang, sonst der freie Text.
         public var best: String? {
-            if let phrase, phrase.confidence >= 0.25 || text?.isEmpty != false { return phrase.phrase.text }
+            if let phrase { return phrase.phrase.text }
             if let text, !text.isEmpty { return text }
-            return phrase?.phrase.text
+            return nil
         }
+        /// Eindeutig erkannter angelernter Satz → ohne Rückfrage ausführen.
+        /// Knappe Treffer und frei gelesener Text werden erst bestätigt (Nicken).
+        public var isCertain: Bool { phrase?.isCertain == true }
     }
     private let store: PhraseStore
 
@@ -58,6 +73,19 @@ public final class SilentSpeech {
 
     /// Angelernte und eingeschaltete Sätze – nur diese werden erkannt.
     public var trainedPhrases: [Phrase] { phrases.filter { !$0.samples.isEmpty && $0.isEnabled } }
+
+    /// Sätze, die mit dem Lippenlese-Netz neu angelernt werden sollten (ältere Beispiele ohne Netz-Merkmale).
+    /// Solange einer fehlt, vergleicht OSKAR alle Sätze nur über die Mundform.
+    public var needsRetraining: [Phrase] {
+        guard encoder != nil else { return [] }
+        return trainedPhrases.filter { p in p.samples.filter { $0.visual != nil }.count < 2 }
+    }
+
+    /// Selbsttest der angelernten Sätze: Welche sind zuverlässig, welche sehen sich zu ähnlich?
+    public func check() async -> [PhraseCheck] {
+        let p = trainedPhrases
+        return await Task.detached(priority: .userInitiated) { Matcher.check(p) }.value
+    }
 
     public func setEnabled(_ id: UUID, _ on: Bool) {
         guard let i = phrases.firstIndex(where: { $0.id == id }) else { return }
@@ -92,17 +120,36 @@ public final class SilentSpeech {
 
     /// Nimmt ein Beispiel für einen Satz auf (lautlos sprechen, wenn bereit).
     public func recordSample(for id: UUID) async throws {
-        let u = try await capture()
+        defer { state = nil; level = 0 }
+        let cap = try await listener.capture(onState: { [weak self] s in self?.state = s },
+                                             onLevel: { [weak self] l in self?.level = l })
+        let u = await withVisual(cap)
         guard let i = phrases.firstIndex(where: { $0.id == id }) else { return }
         phrases[i].samples.append(u)
+        // Sobald genug Beispiele mit Netz-Merkmalen da sind, die alten ohne verwerfen
+        if phrases[i].samples.filter({ $0.visual != nil }).count >= Phrase.recommendedSamples {
+            phrases[i].samples.removeAll { $0.visual == nil }
+        }
         if phrases[i].samples.count > 6 { phrases[i].samples.removeFirst() } // die neuesten behalten
         save()
     }
 
+    /// Ergänzt die Aufnahme um die Netz-Merkmale (wenn das Modell geladen ist).
+    private func withVisual(_ cap: SilentSpeechListener.Capture) async -> Utterance {
+        var u = cap.utterance
+        if let encoder, let clip = cap.mouth, clip.count >= 10 {
+            let t = Date()
+            u.visual = try? await encoder.embed(clip)
+            #if DEBUG
+            print("[SilentSpeech] Netz-Merkmale: \(u.visual?.count ?? 0) Bilder in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+            #endif
+        }
+        return u
+    }
+
     /// Hört einmal zu und liefert den erkannten Satz – oder `nil`, wenn nichts sicher passt.
     public func recognize() async throws -> Match? {
-        let u = try await capture()
-        return Matcher.classify(u, among: trainedPhrases, strictness: strictness)
+        try await read(phrases: true).phrase
     }
 
     /// Hört einmal zu: prüft angelernte Sätze und fragt – falls eingerichtet – den Lippenlese-Dienst nach freiem Text.
@@ -112,14 +159,20 @@ public final class SilentSpeech {
         let usePhrases = phrases ?? usesPhrases
         let cap = try await listener.capture(onState: { [weak self] s in self?.state = s },
                                              onLevel: { [weak self] l in self?.level = l })
-        let match = usePhrases ? Matcher.classify(cap.utterance, among: trainedPhrases, strictness: strictness) : nil
-        if usePhrases, let n = Matcher.nearest(cap.utterance, among: trainedPhrases, strictness: strictness) {
-            lastDiagnosis = String(format: "Nächster Satz „%@“: Abstand %.2f, Grenze %.2f", n.phrase.text, n.distance, n.limit)
+        let u = usePhrases ? await withVisual(cap) : cap.utterance
+        let match = usePhrases ? Matcher.classify(u, among: trainedPhrases, strictness: strictness) : nil
+        if usePhrases, let n = Matcher.nearest(u, among: trainedPhrases, strictness: strictness) {
+            lastDiagnosis = String(format: "Nächster Satz „%@“: Abstand %.3f, Grenze %.3f (%@)", n.phrase.text, n.distance, n.limit,
+                                   Matcher.kind(for: u, among: trainedPhrases) == .visual ? "Lippenlese-Netz" : "Mundform")
         } else {
             lastDiagnosis = ""
         }
-        // Sicherer angelernter Satz → kein Server nötig (schneller)
-        if let match, match.confidence >= 0.4 { return Reading(phrase: match, text: nil) }
+        #if DEBUG
+        print("[SilentSpeech] \(lastDiagnosis) → \(match.map { "\($0.phrase.text) sicher=\($0.isCertain)" } ?? "nichts")")
+        #endif
+        // Angelernter Satz (auch knapp → wird bestätigt) → kein freies Lesen nötig (schneller, und Deutsch
+        // über das englische Modell wäre ohnehin Unsinn)
+        if let match { return Reading(phrase: match, text: nil) }
         var text: String?
         if let reader = englishReader, let clip = cap.mouth, clip.count >= 10 {
             text = try? await reader.read(clip)
@@ -130,12 +183,6 @@ public final class SilentSpeech {
     }
 
     public func cancel() { listener.cancel() }
-
-    private func capture() async throws -> Utterance {
-        defer { state = nil; level = 0 }
-        return try await listener.listen(onState: { [weak self] s in self?.state = s },
-                                         onLevel: { [weak self] l in self?.level = l })
-    }
 
     private func save() { try? store.save(phrases) }
 }

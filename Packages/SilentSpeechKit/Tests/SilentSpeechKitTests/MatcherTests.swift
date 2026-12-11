@@ -55,6 +55,55 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(f!.values[0], 0.4, accuracy: 0.01) // Breite
     }
 
+    /// Kopf wandert (Versatz) und die Aufnahme hat stillen Nachlauf – darf die Erkennung nicht kippen.
+    func testDriftAndTrailingStillnessAreIgnored() {
+        func drifted(_ u: Utterance, offset: Float, still: Int) -> Utterance {
+            var f = u.frames.map { MouthFrame(values: $0.values.map { $0 + offset }) }
+            let last = f.last!
+            f += (0..<still).map { i in MouthFrame(values: last.values.map { $0 + Float(i % 2) * 0.003 }) }
+            return Utterance(frames: f)
+        }
+        let phrases = [
+            Phrase(text: "Pause", samples: [utterance(ah, frames: 30, seed: 1), utterance(ah, frames: 34, seed: 2), utterance(ah, frames: 32, seed: 3)]),
+            Phrase(text: "Nächster Song", samples: [utterance(papa, frames: 40, seed: 4), utterance(papa, frames: 44, seed: 5), utterance(papa, frames: 38, seed: 6)]),
+        ]
+        let q = drifted(utterance(papa, frames: 41, seed: 10), offset: 0.3, still: 90)
+        XCTAssertEqual(Matcher.classify(q, among: phrases)?.phrase.text, "Nächster Song")
+        XCTAssertLessThan(Matcher.activeRange(q.frames.map(\.values)).count, 70)
+    }
+
+    /// Netz-Merkmale haben Vorrang, sobald alle Sätze sie haben; der Selbsttest erkennt Verwechslungen.
+    func testVisualFeaturesAndSelfCheck() {
+        func track(_ base: [Float], count: Int, seed: UInt64) -> VisualTrack {
+            var rng = SeededRNG(seed: seed)
+            var v: [Float] = []
+            for i in 0..<count { for k in 0..<base.count { v.append(base[k] * Float(1 + i % 3) + Float.random(in: -0.2...0.2, using: &rng)) } }
+            return VisualTrack(vectors: v, count: count, dim: base.count)
+        }
+        let a: [Float] = [1, 0, 0, 0, 1, 0, 0, 0], b: [Float] = [0, 1, 0, 1, 0, 0, 1, 0]
+        func u(_ base: [Float], _ seed: UInt64) -> Utterance {
+            Utterance(frames: utterance(ah, frames: 20, seed: seed).frames, visual: track(base, count: 15, seed: seed))
+        }
+        let phrases = [Phrase(text: "A", samples: [u(a, 1), u(a, 2), u(a, 3)]), Phrase(text: "B", samples: [u(b, 4), u(b, 5), u(b, 6)])]
+        XCTAssertEqual(Matcher.kind(for: u(b, 7), among: phrases), .visual)
+        let m = Matcher.classify(u(b, 7), among: phrases)
+        XCTAssertEqual(m?.phrase.text, "B")
+        XCTAssertEqual(m?.isCertain, true)
+        XCTAssertTrue(Matcher.check(phrases).allSatisfy(\.isReliable))
+        // Gleiche Bewegung unter zwei Namen → Selbsttest meldet die Verwechslung
+        let twins = [Phrase(text: "A", samples: [u(a, 1), u(a, 2), u(a, 3)]), Phrase(text: "A2", samples: [u(a, 4), u(a, 5), u(a, 6)])]
+        XCTAssertFalse(Matcher.check(twins).allSatisfy(\.isReliable))
+    }
+
+    /// Messung auf echten Aufnahmen: `LIP_PHRASES=/pfad/phrases.json swift test --filter Real`
+    func testRealPhrasesIfGiven() throws {
+        guard let path = ProcessInfo.processInfo.environment["LIP_PHRASES"] else { throw XCTSkip("LIP_PHRASES nicht gesetzt") }
+        let phrases = PhraseStore(url: URL(fileURLWithPath: path)).load().filter { !$0.samples.isEmpty }
+        for c in Matcher.check(phrases) {
+            print("CHECK \(c.phrase.text): \(c.correct)/\(c.total) netz=\(c.phrase.samples.filter { $0.visual != nil }.count) verwechselbar=\(c.confusedWith ?? "-")")
+        }
+    }
+
     func testStoreRoundTrip() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         let store = PhraseStore(url: url)

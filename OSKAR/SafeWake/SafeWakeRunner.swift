@@ -35,6 +35,9 @@ enum SafeWakeRunner {
             throw error
         }
         UserDefaults.standard.set(["text": b.briefing, "date": Date().timeIntervalSince1970], forKey: lastKey)
+        if Prefs.briefingFormat == .radio {
+            return await runRadio(b)
+        }
         await SpeechOutput.shared.speak(b.briefing)
 
         // Musik danach: passend zum Tag (Modell wählt), fester Song/Playlist oder gar keine
@@ -54,6 +57,37 @@ enum SafeWakeRunner {
             }
         } else if music == .fixed {
             result = "Kein fester Song eingestellt."
+        }
+        #if os(iOS) && canImport(AlarmKit)
+        if #available(iOS 26.0, *) { WakeCheck.shared.keepAliveUntilDeadline() }
+        #endif
+        onBriefing?(b, result)
+        return (b, result)
+    }
+
+    /// Wie im Radio: erst startet der zum Tag passende Song, nach etwa 3 Sekunden spricht OSKAR das Briefing
+    /// über die leicht gedämpfte Musik, danach läuft der Song normal weiter.
+    private static func runRadio(_ b: Briefing) async -> (Briefing, String)? {
+        let music = Prefs.briefingMusic
+        let query = music == .fixed ? Prefs.briefingMusicQuery : b.song_query
+        let kind: SpotifyService.PlayKind = music == .fixed ? Prefs.briefingMusicKind : .track
+        var result = ""
+        if music != .none, !query.isEmpty {
+            result = await SpotifyService.play(query: query, kind: kind)
+            if music == .auto { Prefs.recentSongs = Prefs.recentSongs + [query] }
+        }
+        let playing = result.hasPrefix("Spiele „")
+        if playing { try? await Task.sleep(for: .seconds(3)) }
+        #if os(macOS)
+        MusicDucker.shared.levelOverride = max(Prefs.duckLevel, 55) // etwas leiser, Musik bleibt präsent
+        defer { MusicDucker.shared.levelOverride = nil }
+        #endif
+        await SpeechOutput.shared.speak(b.briefing)
+        if !playing, !query.isEmpty, !isActive {
+            // Gesperrt und Spotify lief nicht → nach dem Entsperren nachholen
+            UserDefaults.standard.set(query, forKey: pendingSongKey)
+            UserDefaults.standard.set(kind.rawValue, forKey: pendingSongKey + "Kind")
+            result = "Musik startet, sobald du das Gerät entsperrst: \(query)"
         }
         #if os(iOS) && canImport(AlarmKit)
         if #available(iOS 26.0, *) { WakeCheck.shared.keepAliveUntilDeadline() }

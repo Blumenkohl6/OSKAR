@@ -54,6 +54,20 @@ struct ToolStepInfo {
         case "create_calendar_event": (icon, title, detail) = ("calendar.badge.plus", "Kalender", join("Termin anlegen", q(s("title"))))
         case "get_reminders": (icon, title, detail) = ("checklist", "Erinnerungen", "lesen")
         case "create_reminder": (icon, title, detail) = ("checklist", "Erinnerungen", join("anlegen", q(s("title"))))
+        case "edit_reminder":
+            let verb = ["rename": "umbenennen", "reschedule": "verschieben", "complete": "abhaken", "delete": "löschen"][s("action")] ?? "ändern"
+            (icon, title, detail) = ("checklist", "Erinnerungen", join(verb, q(s("match"))))
+        case "whatsapp_react":
+            (icon, title, detail) = ("face.smiling", "WhatsApp", join("reagieren " + s("emoji"), q(s("chat"))))
+        case "send_message":
+            (icon, title, detail) = ("paperplane", s("app").lowercased().contains("imessage") ? "iMessage" : "WhatsApp",
+                                     join(s("to"), q(s("text"))))
+        case "rewind":
+            let verb = ["at": "zu einer Zeit", "summary": "Überblick", "audio": "letzte Sekunden"][s("action")] ?? q(s("query"))
+            (icon, title, detail) = ("clock.arrow.circlepath", "Rewind", verb)
+        case "situation_reminder":
+            let verb = ["list": "anzeigen", "delete": "löschen"][s("action")] ?? "merken"
+            (icon, title, detail) = ("location.viewfinder", "Erinnerung an Situation", join(verb, q(s("text"))))
         case "get_weather": (icon, title, detail) = ("cloud.sun", "Wetter", "abfragen")
         case "get_travel_time": (icon, title, detail) = ("car", "Fahrzeit", q(s("destination")))
         case "play_music": (icon, title, detail) = ("music.note", "Spotify", join("abspielen", q(s("query"))))
@@ -77,10 +91,19 @@ struct ToolStepInfo {
         case "open_url": (icon, title, detail) = ("link", "Link öffnen", Self.clip(s("url"), 60))
         case "run_shortcut": (icon, title, detail) = ("square.stack.3d.up", "Kurzbefehl", action == "list" ? "auflisten" : join(q(s("name")), q(s("input"))))
         case "mac_apps": (icon, title, detail) = ("macwindow", "Apps", join(action, s("name")))
+        case "task_result":
+            let ok = i["success"]?.bool == true
+            (icon, title, detail) = (ok ? "checkmark.seal" : "exclamationmark.triangle", "Erfolgskontrolle",
+                                     join(ok ? "erreicht" : "nicht erreicht", q(s("evidence"))))
         case "mac_ui":
             let target = action == "menu" ? q(s("path")) : s("ref").isEmpty ? "" : "[\(s("ref"))]"
+            let verb = action == "press" && i["double"]?.bool == true ? "doppelklicken" : Self.uiAction(action)
             (icon, title, detail) = ("cursorarrow.click.2", s("app").isEmpty ? "App bedienen" : s("app"),
-                                     join(Self.uiAction(action), target, q(s("text"))))
+                                     join(verb, target, q(s("text"))))
+        case "mac_files":
+            let verb = ["find": "suchen", "list": "auflisten", "reveal": "zeigen", "open": "öffnen"][action] ?? action
+            let path = s("path").split(separator: "/").last.map(String.init) ?? ""
+            (icon, title, detail) = ("folder", "Dateien", join(verb, q(s("query")), s("folder"), q(path)))
         case "mac_notes": (icon, title, detail) = ("note.text", "Notizen", join(Self.notesAction(action), q(s("query")), q(s("title")), q(s("folder"))))
         case "mac_screenshot": (icon, title, detail) = ("camera.viewfinder", "Bildschirm", "Screenshot")
         case "mac_click": (icon, title, detail) = ("cursorarrow.click", "Klick", "\(s("x")), \(s("y"))")
@@ -239,6 +262,7 @@ struct ToolStepsView: View {
             }
         case .failed: Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.red)
         case .denied: Image(systemName: "hand.raised.fill").font(.caption2).foregroundStyle(.orange)
+        case .needsInfo: Image(systemName: "questionmark.circle.fill").font(.caption2).foregroundStyle(.yellow)
         }
     }
 

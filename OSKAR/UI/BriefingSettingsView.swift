@@ -5,11 +5,24 @@ struct BriefingSettingsView: View {
     @AppStorage("brief.music") private var music = BriefingMusic.auto.rawValue
     @AppStorage("brief.musicQuery") private var musicQuery = ""
     @AppStorage("brief.musicKind") private var musicKind = SpotifyService.PlayKind.track.rawValue
+    @AppStorage("brief.format") private var format = BriefingFormat.classic.rawValue
     @State private var musicTest = ""
+    private var isRadio: Bool { format == BriefingFormat.radio.rawValue }
     private let glow = Color(red: 0.42, green: 0.72, blue: 1)
 
     var body: some View {
         Form {
+            Section {
+                Picker("Form", selection: $format) {
+                    ForEach(BriefingFormat.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+            } header: { Text("Format") } footer: {
+                Text(isRadio
+                     ? "Wie im Radio: Zuerst startet der Song, nach ein paar Sekunden spricht OSKAR das Briefing über die gedämpfte Musik, danach läuft der Song normal weiter."
+                     : "Erst das Briefing, danach der Song.")
+            }
+
             Section {
                 ForEach(BriefingPart.allCases) { part in
                     PartToggle(part: part, glow: glow)
@@ -60,7 +73,7 @@ struct BriefingSettingsView: View {
     static var summary: String {
         let on = BriefingPart.allCases.filter(Prefs.briefingIncludes).count
         let parts = on == BriefingPart.allCases.count ? "Alle Inhalte" : "\(on) von \(BriefingPart.allCases.count) Inhalten"
-        return "\(parts) · \(Prefs.briefingMusic.label)"
+        return "\(Prefs.briefingFormat.label) · \(parts) · \(Prefs.briefingMusic.label)"
     }
 }
 
@@ -73,7 +86,7 @@ private struct PartToggle: View {
     init(part: BriefingPart, glow: Color) {
         self.part = part
         self.glow = glow
-        _on = AppStorage(wrappedValue: true, "brief.\(part.rawValue)")
+        _on = AppStorage(wrappedValue: Prefs.briefingIncludes(part), "brief.\(part.rawValue)")
     }
 
     var body: some View {

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSContactsUsageDescription</key>
+	<string>OSKAR sucht die Nummer eines Kontakts heraus, wenn du ihm eine Nachricht schicken lässt.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>OSKAR liest und erstellt Termine, damit er dich briefen und deinen Tag organisieren kann.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

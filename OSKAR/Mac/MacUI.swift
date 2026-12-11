@@ -13,7 +13,8 @@ enum MacUI {
     private static var refApp: pid_t = 0
 
     private static let maxElements = 350
-    private static let maxDepth = 40
+    /// Web-/Electron-Apps verschachteln sehr tief (OpenVPN Connect: „Connect“ auf Ebene ~50). Die Anzahl begrenzt ohnehin maxElements.
+    private static let maxDepth = 120
 
     // MARK: - Lesen
 
@@ -23,11 +24,13 @@ enum MacUI {
         let app = try target(name)
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 2)
+        enableFullTree(axApp, pid: app.processIdentifier)
 
         refs = []; refApp = app.processIdentifier
         var lines: [String] = []
-        var windows: [AXUIElement] = attr(axApp, kAXWindowsAttribute) ?? []
-        if let focused: AXUIElement = attr(axApp, kAXFocusedWindowAttribute) {
+        // Nur echte Fenster: Manche Electron-Apps (Termius) melden ohne offenes Fenster sich selbst als „Fenster“.
+        var windows: [AXUIElement] = ((attr(axApp, kAXWindowsAttribute) as [AXUIElement]?) ?? []).filter { isRealWindow($0) }
+        if let focused: AXUIElement = attr(axApp, kAXFocusedWindowAttribute), isRealWindow(focused) {
             windows.removeAll { CFEqual($0, focused) }
             windows.insert(focused, at: 0)
         }
@@ -35,17 +38,57 @@ enum MacUI {
         for (i, w) in windows.prefix(2).enumerated() {
             let title: String = attr(w, kAXTitleAttribute) ?? ""
             lines.append(i == 0 ? "Fenster „\(title)“ (vorne):" : "Weiteres Fenster „\(title)“:")
+            windowFrame = frame(of: w)
             walk(w, depth: 0, into: &lines)
         }
         // Offene Dialoge/Sheets auf App-Ebene (z. B. Sichern-Dialog) stecken bereits im Fenster.
-        if windows.isEmpty { lines.append("(Kein offenes Fenster – ggf. über das Menü oder mac_apps open ein Fenster öffnen.)") }
+        if windows.isEmpty {
+            lines.append("(Kein offenes Fenster – die App läuft, aber ihr Fenster ist zu. Mit mac_apps open wieder öffnen; das ist KEIN Beleg für einen Zustand.)")
+        }
         if refs.count >= maxElements { lines.append("… (Liste gekürzt)") }
 
         let header = "App: \(app.localizedName ?? "?")\(app.isActive ? "" : " (im Hintergrund)")"
         return ([header] + lines).joined(separator: "\n")
     }
 
+    static func isRealWindow(_ w: AXUIElement) -> Bool {
+        let role = string(w, kAXRoleAttribute) ?? ""
+        return role == kAXWindowRole || role == "AXSheet" || role == "AXDialog"
+    }
+
+    /// Hat die App mindestens ein echtes Fenster?
+    static func hasWindow(_ app: NSRunningApplication) -> Bool {
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 2)
+        return ((attr(axApp, kAXWindowsAttribute) as [AXUIElement]?) ?? []).contains { isRealWindow($0) }
+    }
+
     /// Vollständiger Text eines Elements (z. B. Inhalt eines Textfelds oder einer Notiz).
+    /// Kontextmenü (Rechtsklick) eines Elements öffnen. Die Einträge bekommen neue Nummern, die mit press gewählt werden.
+    static func contextMenu(_ ref: Int) async throws -> String {
+        let e = try element(ref)
+        activateTargetApp()
+        let pid = refApp
+        guard AXUIElementPerformAction(e, kAXShowMenuAction as CFString) == .success else {
+            throw err("Element \(ref) hat kein Kontextmenü.")
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        var items: [AXUIElement] = []
+        func walk(_ x: AXUIElement, _ d: Int) {
+            guard d < 30 else { return }
+            if (string(x, kAXRoleAttribute) ?? "") == "AXMenuItem", !(string(x, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+                items.append(x)
+            }
+            for k in (attr(x, kAXChildrenAttribute) as [AXUIElement]?) ?? [] { walk(k, d + 1) }
+        }
+        let app = AXUIElementCreateApplication(pid)
+        for c in (attr(app, kAXChildrenAttribute) as [AXUIElement]?) ?? [] where (string(c, kAXRoleAttribute) ?? "") != "AXMenuBar" { walk(c, 0) }
+        guard !items.isEmpty else { return "Kontextmenü geöffnet, aber keine Einträge lesbar. Mit Escape schließen." }
+        refs = items; refApp = pid
+        let lines = items.enumerated().map { "[\($0.offset + 1)] \(string($0.element, kAXTitleAttribute) ?? "")" }
+        return "Kontextmenü (wähle mit press und der Nummer, Escape schließt):\n" + lines.joined(separator: "\n")
+    }
+
     static func read(_ ref: Int) throws -> String {
         let e = try element(ref)
         let parts = [string(e, kAXTitleAttribute), string(e, kAXValueAttribute), string(e, kAXDescriptionAttribute)]
@@ -59,8 +102,31 @@ enum MacUI {
 
     // MARK: - Handeln
 
-    static func press(_ ref: Int) throws -> String {
+    /// Drückt ein Element und prüft, ob sich danach etwas im Fenster ändert. Viele Web-/Electron-Apps melden
+    /// AXPress als erfolgreich, tun aber nichts – dann wird zusätzlich echt geklickt.
+    static func press(_ ref: Int, double: Bool = false) async throws -> String {
         let e = try element(ref)
+        let before = fingerprint()
+        if double {
+            // Doppelklick öffnet bzw. verbindet in vielen Apps (Termius-Host, Finder-Datei, Listeneintrag)
+            activateTargetApp()
+            guard let c = center(of: e) else { throw err("Element \(ref) hat keine Position für einen Doppelklick.") }
+            try MacControl.click(screenPoint: c, double: true)
+            try await Task.sleep(for: .milliseconds(700))
+            return fingerprint() != before ? "Element \(ref) doppelt angeklickt." : "Element \(ref) doppelt angeklickt, aber nichts hat sich geändert."
+        }
+        let first = try pressOnce(e, ref)
+        try await Task.sleep(for: .milliseconds(450))
+        if fingerprint() != before { return first }
+        if let c = center(of: e) {
+            try MacControl.click(screenPoint: c)
+            try await Task.sleep(for: .milliseconds(450))
+            if fingerprint() != before { return "Element \(ref) angeklickt." }
+        }
+        return "Element \(ref) ausgelöst, aber im Fenster hat sich nichts geändert. Vermutlich nicht klickbar – nimm ein anderes Element, return oder ein Tastenkürzel."
+    }
+
+    private static func pressOnce(_ e: AXUIElement, _ ref: Int) throws -> String {
         activateTargetApp()
         let actions: [String] = actionNames(e)
         if actions.contains(kAXPressAction), AXUIElementPerformAction(e, kAXPressAction as CFString) == .success {
@@ -80,27 +146,56 @@ enum MacUI {
     }
 
     /// Setzt den Text eines Eingabefelds (ersetzt den Inhalt). Mit submit wird danach Enter gedrückt.
-    static func setText(_ ref: Int, _ text: String, submit: Bool) async throws -> String {
+    static func setText(_ ref: Int, _ text: String, submit: Bool, secret: Bool = false) async throws -> String {
         let e = try element(ref)
         activateTargetApp()
+        let isSecure = (string(e, kAXSubroleAttribute) ?? "") == "AXSecureTextField"
         AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         var ok = false
-        if isSettable(e, kAXValueAttribute) {
+        // Passwortfelder und Web-/Electron-Formulare übernehmen gesetzte Werte oft nur optisch – dort wie ein Mensch tippen.
+        if !isSecure, isSettable(e, kAXValueAttribute) {
             ok = AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success
-            // Manche Apps übernehmen den gesetzten Wert nicht – dann wie ein Mensch tippen.
             if ok, let now = string(e, kAXValueAttribute), now != text { ok = false }
         }
+        var verified = ok
         if !ok {
-            if let c = center(of: e) { try MacControl.click(screenPoint: c) }
-            try await Task.sleep(for: .milliseconds(150))
-            try MacControl.key("cmd+a")
-            try MacControl.type(text)
+            for attempt in 0..<2 {
+                if let c = center(of: e) { try MacControl.click(screenPoint: c) }
+                try await Task.sleep(for: .milliseconds(200))
+                try MacControl.key("cmd+a")
+                try MacControl.key("delete")
+                try await MacControl.typeSlowly(text)
+                try await Task.sleep(for: .milliseconds(200))
+                // Nachprüfen: sichtbarer Text bzw. bei Passwortfeldern die Zeichenzahl
+                if isSecure {
+                    let count: Int? = attr(e, kAXNumberOfCharactersAttribute) ?? string(e, kAXValueAttribute)?.count
+                    verified = count == nil || count == text.count
+                } else {
+                    let now = string(e, kAXValueAttribute)
+                    verified = now == nil || now == text
+                }
+                if verified || attempt == 1 { break }
+            }
         }
-        if submit {
+        if submit, verified {
             try await Task.sleep(for: .milliseconds(150))
             try MacControl.key("return")
         }
-        return "Text in Element \(ref) eingetragen\(submit ? " und abgeschickt" : "")."
+        let shown = secret || isSecure ? "Wert (verdeckt)" : "Text"
+        guard verified else {
+            return "Achtung: \(shown) in Element \(ref) kam nicht vollständig an (Feld enthält jetzt etwas anderes). Nicht abgeschickt. Feld prüfen und erneut versuchen."
+        }
+        return "\(shown) in Element \(ref) eingetragen und geprüft\(submit ? ", abgeschickt" : "")."
+    }
+
+    static func isSecureField(_ ref: Int) -> Bool {
+        guard let e = try? element(ref) else { return false }
+        return (string(e, kAXSubroleAttribute) ?? "") == "AXSecureTextField"
+    }
+
+    /// Name der App, deren Fenster zuletzt gelesen wurde (Ziel von press/set_text).
+    static func targetAppName() -> String {
+        NSRunningApplication(processIdentifier: refApp)?.localizedName ?? "die aktive App"
     }
 
     /// Wählt einen Menüpunkt aus der Menüleiste, z. B. "Ablage > Neue Notiz".
@@ -160,6 +255,18 @@ enum MacUI {
     }
 
     // MARK: - Sicherheitsprüfung
+
+    /// Steht der Cursor in einem Suchfeld? Dann schickt Return nichts ab, sondern öffnet nur den Treffer.
+    static func focusIsSearch(pid: pid_t) -> Bool {
+        let axApp = AXUIElementCreateApplication(pid)
+        guard let f: AXUIElement = attr(axApp, kAXFocusedUIElementAttribute) else { return false }
+        let role = string(f, kAXRoleAttribute) ?? "", sub = string(f, kAXSubroleAttribute) ?? ""
+        if role == "AXSearchField" || sub == "AXSearchField" { return true }
+        guard ["AXTextField", "AXComboBox"].contains(role) else { return false }
+        let words = ["AXPlaceholderValue", kAXDescriptionAttribute, kAXTitleAttribute, "AXIdentifier", kAXHelpAttribute]
+            .compactMap { string(f, $0) }.joined(separator: " ").lowercased()
+        return words.range(of: #"such|search|find|filter"#, options: .regularExpression) != nil
+    }
 
     /// Was an einem Element steht und in welchem Dialog es sitzt – für die Rückfrage vor riskanten Klicks.
     struct SafetyInfo { let app: String; let label: String; let dialog: String }
@@ -223,6 +330,13 @@ enum MacUI {
         guard depth < maxDepth, refs.count < maxElements else { return }
         let role = string(e, kAXRoleAttribute) ?? ""
         if skipRoles.contains(role) { return }
+        // Ausgeblendete Bereiche (eingeklappte Seitenmenüs, Elemente außerhalb des Fensters) nicht listen –
+        // sonst „sieht“ das Modell Menüs, die gar nicht da sind, und übersieht die echten Knöpfe.
+        if depth > 0, let f = frame(of: e) {
+            // Eingeklappt (1 px breit/hoch, z. B. zugeklapptes Seitenmenü) oder außerhalb des Fensters → unsichtbar
+            if (f.width <= 2 || f.height <= 2) && role != "AXStaticText" { return }
+            if let wf = windowFrame, f.width > 0, f.height > 0, !wf.insetBy(dx: -2, dy: -2).intersects(f) { return }
+        }
         let subrole = string(e, kAXSubroleAttribute) ?? ""
         let children: [AXUIElement] = attr(e, kAXVisibleChildrenAttribute) ?? attr(e, kAXChildrenAttribute) ?? []
 
@@ -261,6 +375,15 @@ enum MacUI {
             } else if let n = value as? NSNumber, role == "AXSlider" {
                 bits.append("= \(n)")
             }
+        }
+        if name.isEmpty, let window = ["AXCloseButton": "Fenster schließen", "AXMinimizeButton": "Fenster minimieren",
+                                       "AXZoomButton": "Vollbild", "AXFullScreenButton": "Vollbild"][subrole] {
+            bits.append("„\(window)“")
+        } else if name.isEmpty, ["AXButton", "AXLink", "AXMenuButton", "AXPopUpButton"].contains(role) {
+            // Web-/Electron-Knöpfe tragen ihre Beschriftung oft nur in Kind-Elementen.
+            var texts: [String] = []
+            collectText(e, depth: 0, into: &texts, limit: 3)
+            if !texts.isEmpty { bits.append("„\(clip(texts.joined(separator: " "), 80))“") }
         }
         if role == "AXRow" || role == "AXCell" {
             // Zeilen tragen ihren Text in den Kindern – kurz zusammenfassen, damit die Zeile erkennbar ist.
@@ -324,6 +447,10 @@ enum MacUI {
             throw err("„\(name)“ läuft nicht. Erst mit mac_apps öffnen.")
         }
         let own = ProcessInfo.processInfo.processIdentifier
+        // Die aktive App zuerst – schwebende Fenster anderer Apps (z. B. OpenVPN Connect) liegen sonst „oben“ in der Liste.
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != own, front.activationPolicy == .regular {
+            return front
+        }
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for w in info where (w[kCGWindowLayer as String] as? Int) == 0 {
             guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != own,
@@ -332,6 +459,65 @@ enum MacUI {
         }
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != own { return front }
         throw err("Keine andere App im Vordergrund.")
+    }
+
+    #if DEBUG
+    static func dumpTree(app name: String) -> String {
+        guard let app = try? target(name) else { return "keine App" }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        enableFullTree(axApp, pid: app.processIdentifier)
+        var out: [String] = []
+        func rec(_ e: AXUIElement, _ d: Int) {
+            guard d < 120, out.count < 2000 else { return }
+            let role = string(e, kAXRoleAttribute) ?? "?", sub = string(e, kAXSubroleAttribute) ?? ""
+            let t = [string(e, kAXTitleAttribute), string(e, kAXDescriptionAttribute), string(e, kAXValueAttribute)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "/")
+            let f = frame(of: e).map { "(\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height)))" } ?? ""
+            let hidden = (attr(e, "AXHidden") as NSNumber?)?.boolValue == true ? " HIDDEN" : ""
+            let vis = (attr(e, kAXVisibleChildrenAttribute) as [AXUIElement]?)?.count
+            let kids: [AXUIElement] = attr(e, kAXChildrenAttribute) ?? []
+            out.append(String(repeating: " ", count: d) + "\(role) \(sub) „\(clip(t, 50))“ \(f)\(hidden) kids=\(kids.count) vis=\(vis.map(String.init) ?? "-")")
+            for c in kids { rec(c, d + 1) }
+        }
+        for w in (attr(axApp, kAXWindowsAttribute) as [AXUIElement]?) ?? [] { rec(w, 0) }
+        return out.joined(separator: "\n")
+    }
+    #endif
+
+    private static var windowFrame: CGRect?
+    private static var fullTreeEnabled: Set<pid_t> = []
+
+    /// Electron- und Chromium-Apps (OpenVPN Connect, Slack, Teams, VS Code …) liefern ihre echte Oberfläche erst,
+    /// wenn eine Hilfstechnologie danach fragt. Einmal pro App einschalten und kurz warten, bis der Baum da ist.
+    private static func enableFullTree(_ axApp: AXUIElement, pid: pid_t) {
+        guard !fullTreeEnabled.contains(pid) else { return }
+        fullTreeEnabled.insert(pid)
+        let manual = AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if manual == .success { usleep(600_000) }
+    }
+
+    /// Grober Fingerabdruck des vordersten Fensters der Ziel-App (Texte + Anzahl), um Änderungen zu erkennen.
+    private static func fingerprint() -> String {
+        let axApp = AXUIElementCreateApplication(refApp)
+        AXUIElementSetMessagingTimeout(axApp, 1)
+        guard let w: AXUIElement = attr(axApp, kAXFocusedWindowAttribute) ?? (attr(axApp, kAXWindowsAttribute) as [AXUIElement]?)?.first
+        else { return "" }
+        var texts: [String] = []
+        collectText(w, depth: 0, into: &texts, limit: 120)
+        // Nur sichtbare Inhalte und Fenstertitel – ein bloßer Fokuswechsel ist keine Wirkung.
+        let title: String = attr(w, kAXTitleAttribute) ?? ""
+        let windows = (attr(axApp, kAXWindowsAttribute) as [AXUIElement]?)?.count ?? 0
+        return title + "#\(windows)#" + texts.joined(separator: "|")
+    }
+
+    private static func frame(of e: AXUIElement) -> CGRect? {
+        var pv: CFTypeRef?, sv: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pv) == .success,
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &sv) == .success,
+              let pv, let sv, CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
+        var p = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(pv as! AXValue, .cgPoint, &p)
+        AXValueGetValue(sv as! AXValue, .cgSize, &s)
+        return CGRect(origin: p, size: s)
     }
 
     private static func activateTargetApp() {

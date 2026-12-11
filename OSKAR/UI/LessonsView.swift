@@ -13,6 +13,7 @@ struct LessonsView: View {
                 Section {
                     ForEach(lessons) { l in
                         VStack(alignment: .leading, spacing: 4) {
+                            if let when = l.when { Text(when).font(.caption).bold().foregroundStyle(.secondary) }
                             Text(l.text)
                             Text(l.created, format: .dateTime.day().month().hour().minute())
                                 .font(.caption2).foregroundStyle(.secondary)

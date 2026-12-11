@@ -1,8 +1,11 @@
 import Foundation
+import AVFoundation
 import SilentSpeechKit
 import Observation
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 struct ChatLine: Identifiable, Equatable {
@@ -20,7 +23,7 @@ struct ChatLine: Identifiable, Equatable {
 
 /// Ein Werkzeugaufruf, wie er im Verlauf erscheint.
 struct ToolStep: Equatable {
-    enum State: Equatable { case running, done, failed, denied }
+    enum State: Equatable { case running, done, failed, denied, needsInfo }
     let name: String
     let input: JSON
     var state: State = .running
@@ -34,6 +37,8 @@ struct ToolStep: Equatable {
 @Observable
 final class AppModel {
     var lines: [ChatLine] = []
+    /// Letzte echte Aufgabe (für „nochmal“).
+    @ObservationIgnored private var lastTask: String?
     var status = ""
     var partial = ""
     var isBusy = false
@@ -96,12 +101,18 @@ final class AppModel {
             Task { try? await Task.sleep(for: .seconds(2)); WakeCheck.postAwake(round: 0, walked: true) }
         }
         #endif
+        #if os(macOS)
+        // Diagnose: „-oskarTestInspect <App>“ → Fensterliste der App ins Protokoll (nur lesen)
+        if let app = UserDefaults.standard.string(forKey: "oskarTestInspect") {
+            Task { try? await Task.sleep(for: .seconds(2)); SpotifyService.log("Inspect:\n" + MacUI.dumpTree(app: app) + "\n---\n" + ((try? MacUI.inspect(app: app)) ?? "Fehler")) }
+        }
+        #endif
         // Diagnose: „-oskarTestListen 1“ → einmal zuhören (Pegel im Protokoll)
         if UserDefaults.standard.string(forKey: "oskarTestListen") != nil {
             Task { try? await Task.sleep(for: .seconds(2)); listenOnce() }
         }
-        // Englisches Lippenlesen eingeschaltet → Modell im Hintergrund laden, damit das erste Antippen schnell ist
-        if Prefs.silentSpeech && Prefs.freeReading == .english {
+        // Lautlos sprechen eingeschaltet → Lippenlese-Netz im Hintergrund laden, damit das erste Antippen schnell ist
+        if Prefs.silentSpeech && englishLipModelBundled {
             Task { try? await Task.sleep(for: .seconds(3)); await prepareFreeReading() }
         }
         // Diagnose: „-oskarTestAVSR 1“ → englisches Lippenlese-Modell laden und Documents/sample.gray (88×88, 25 fps) lesen
@@ -118,6 +129,23 @@ final class AppModel {
                     let text = (try? await reader.read(MouthClip(gray: gray.prefix(n * 7744), count: n, fps: 25))) ?? "Fehler"
                     SpotifyService.log("AVSR: \(n) Bilder „\(text)“ in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
                 }
+            }
+        }
+        // Diagnose: „-oskarTestEmbed 1“ → Rechenzeit der Netz-Merkmale für typische Satzlängen (ohne Kamera)
+        if UserDefaults.standard.string(forKey: "oskarTestEmbed") != nil {
+            Task {
+                var t = Date()
+                let reader = await Task.detached { EnglishLipReader(bundle: .main) }.value
+                SpotifyService.log("Embed: geladen=\(reader != nil) in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+                guard let reader else { return }
+                for n in [45, 60, 90, 60, 45, 120, 75, 60] { // Bilder bei 30 fps
+                    var g = Data(count: n * MouthClip.size * MouthClip.size)
+                    for i in g.indices { g[i] = UInt8((i * 7 + i / 7744 * 13) % 256) }
+                    t = Date()
+                    let v = try? await reader.embed(MouthClip(gray: g, count: n, fps: 30))
+                    SpotifyService.log("Embed: \(n) Bilder → \(v?.count ?? 0) Vektoren in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+                }
+                SpotifyService.log("Embed fertig")
             }
         }
         // Diagnose: „-oskarTestProfile 1“ → Export, Änderung, Import mit falschem/richtigem Passwort
@@ -191,6 +219,22 @@ final class AppModel {
                 }
             }
         }
+        // Diagnose: „-oskarTestRender <Ordner>::<Satz1>|<Satz2>“ → Thorsten-Ausgabe als piper_1.wav … speichern (Stimmvergleich)
+        if let spec = UserDefaults.standard.string(forKey: "oskarTestRender"), let sep = spec.range(of: "::") {
+            let dir = URL(fileURLWithPath: String(spec[..<sep.lowerBound]))
+            let texts = spec[sep.upperBound...].split(separator: "|").map(String.init)
+            Task {
+                for (i, t) in texts.enumerated() {
+                    let t0 = Date()
+                    guard let buf = await ThorstenVoice.shared.synthesize(Anglicisms.apply(t), speed: SpeechOutput.thorstenSpeed(nil)) else { continue }
+                    let secs = Date().timeIntervalSince(t0)
+                    let url = dir.appendingPathComponent("\(ThorstenVoice.shared.engineName.lowercased())_\(i + 1).wav")
+                    if let f = try? AVAudioFile(forWriting: url, settings: buf.format.settings) { try? f.write(from: buf) }
+                    SpotifyService.log("Render \(i + 1): \(String(format: "%.2f", secs)) s Rechenzeit für \(String(format: "%.2f", Double(buf.frameLength) / buf.format.sampleRate)) s Audio")
+                }
+                SpotifyService.log("Render fertig")
+            }
+        }
         if let say = UserDefaults.standard.string(forKey: "oskarTestSpeak") {
             Task {
                 try? await Task.sleep(for: .seconds(2))
@@ -200,11 +244,23 @@ final class AppModel {
                 SpotifyService.log("Sprechtest fertig nach \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
             }
         }
+        // Diagnose: „-oskarTestCancel <Frage>“ → Frage stellen, nach 4 s abbrechen, dann prüfen, ob die nächste Frage normal klappt
+        if let q = UserDefaults.standard.string(forKey: "oskarTestCancel") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                let t0 = Date()
+                Task { try? await Task.sleep(for: .seconds(4)); self.cancelThinking() }
+                let r = await send(q, speak: false)
+                SpotifyService.log("Abbruch-Test: Ergebnis \(r ?? "nil") nach \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, letzte Zeile: \(lines.last?.text ?? "")")
+                let r2 = await send("Antworte nur mit dem Wort Hallo.", speak: false)
+                SpotifyService.log("Abbruch-Test: Folgefrage → \(r2 ?? "nil")")
+            }
+        }
         if let cmds = UserDefaults.standard.string(forKey: "oskarTestSend") {
             Task {
                 for c in cmds.split(separator: "|") {
                     let r = await send(String(c), speak: false)
-                    SpotifyService.log("Befehl „\(c)“ → \(r?.isEmpty == true ? "still erledigt" : r ?? "Fehler")")
+                    SpotifyService.log("Befehl „\(c)“ → \(r?.isEmpty == true ? "still erledigt" : r ?? "Fehler: \(self.lines.last?.text ?? "")")")
                     try? await Task.sleep(for: .seconds(4))
                     SpotifyService.log("Läuft: \(String(describing: await SpotifyService.isAnythingPlaying()))")
                 }
@@ -221,9 +277,272 @@ final class AppModel {
         }
         #endif
         if SafeWakeTrigger.consumePending() { runSafeWake() }
+        startSituationWatch()
+        #if os(macOS)
+        MusicDucker.shared.recover()
+        RewindRecorder.shared.start()
+        AudioRewind.shared.start()
+        #endif
+    }
+
+    /// Situations-Erinnerungen: beim Eintreten in den Chat schreiben und – wenn OSKAR gerade frei ist – sagen.
+    private func startSituationWatch() {
+        let watch = SituationWatch.shared
+        watch.onFire = { [weak self] r in
+            guard let self else { return }
+            self.lines.append(.init(role: .oskar, text: "Erinnerung: \(r.text)"))
+            SwarmSignal.shared.feel(.neugierig, hold: 4)
+            guard !self.isBusy, !self.isListening, !SpeechOutput.shared.isSpeaking else { return }
+            Task { await SpeechOutput.shared.speak("Kleine Erinnerung: \(r.text)") }
+        }
+        watch.start()
+        #if os(macOS)
+        let presence = PresenceWatch.shared
+        presence.onTrustedReturn = { SituationWatch.shared.markReturned() }
+        presence.onWelcome = { [weak self] text, speak in
+            guard let self else { return }
+            self.lines.append(.init(role: .oskar, text: text))
+            SwarmSignal.shared.feel(.zuneigung, hold: 4)
+            guard speak, !self.isBusy, !self.isListening, !SpeechOutput.shared.isSpeaking else { return }
+            Task { await SpeechOutput.shared.speak(text) }
+        }
+        presence.start()
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "oskarTestFaceModel") != nil { _ = FaceGate.shared } // loggt das Verfahren
+        if let q = UserDefaults.standard.string(forKey: "oskarTestRewind") {
+            Task {
+                try? await Task.sleep(for: .seconds(14))
+                for input: JSON in [["action": "search", "query": .string(q)], ["action": "summary"], ["action": "at", "time": .string(ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime, .withDashSeparatorInDate]))]] {
+                    let out = await RewindTool.run(input)
+                    SpotifyService.log("Rewind-Test \(input["action"]?.string ?? ""): \(out.content.string?.prefix(300) ?? "-")")
+                }
+            }
+        }
+        if UserDefaults.standard.bool(forKey: "oskarRunShow") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                self.runSafeWake()
+            }
+        }
+        if UserDefaults.standard.bool(forKey: "oskarTestShow") {
+            Task {
+                print("NEWS \(await NewsService.headlines().prefix(3).joined(separator: " | "))")
+                do {
+                    let b = try await BriefingService.generate()
+                    print("BRIEF \(b.briefing)\nSONG \(b.song_query) – \(b.song_reason)")
+                } catch { print("SHOWFEHLER \(error.localizedDescription)") }
+                exit(0)
+            }
+        }
+        if let chat = UserDefaults.standard.string(forKey: "oskarTestReact") {
+            Task {
+                let out = await MacMessages.react(chat: chat, match: UserDefaults.standard.string(forKey: "oskarTestReactMatch") ?? "", emoji: "👍")
+                print("REACT \(out.isError ? "FEHLER" : "ok"): \(out.content.string ?? "")")
+                exit(0)
+            }
+        }
+        if let chat = UserDefaults.standard.string(forKey: "oskarTestOpenChat") {
+            Task {
+                let r = await MacMessages.openChat(chat)
+                switch r { case .success(let t): print("OPENCHAT ok: \(t)"); case .failure(let p): print("OPENCHAT nein: \(p.message)") }
+                try? await Task.sleep(for: .milliseconds(800))
+                if let wa = NSWorkspace.shared.runningApplications.first(where: { MacMessages.whatsAppIDs.contains($0.bundleIdentifier ?? "") }) {
+                    print("TITLE \(MacMessages.chatTitle(pid: wa.processIdentifier) ?? "-")")
+                    if let m = UserDefaults.standard.string(forKey: "oskarTestMenu") {
+                        for line in await MacMessages.dumpMenu(pid: wa.processIdentifier, match: m) { print("MENU \(line)") }
+                    }
+                }
+                exit(0)
+            }
+        }
+        if UserDefaults.standard.string(forKey: "oskarTestResolve") != nil {
+            Task {
+                print("RESOLVE \(Self.expandAbbreviations("schreibe Philipp Weiß bei WA Hallo Welt"))")
+                for (to, text) in [("WA Hallo Welt", "Philipp Weiß"), ("Philipp Weiß", "Hallo Welt"), ("Philipp", "Hallo Welt")] {
+                    switch await MacMessages.resolve(["to": .string(to), "text": .string(text)]) {
+                    case .success(let n): print("RESOLVE ok | \(to) → \(n)")
+                    case .failure(let p): print("RESOLVE nein | \(to) → \(p.message)")
+                    }
+                }
+                exit(0)
+            }
+        }
+        if let who = UserDefaults.standard.string(forKey: "oskarTestMessage") {
+            // Nur ins Eingabefeld legen, nie senden
+            Task {
+                let out = await MacMessages.run(["to": .string(who), "text": .string(UserDefaults.standard.string(forKey: "oskarTestMessageText") ?? "Test"), "send": false])
+                print("MESSAGE \(out.isError ? "FEHLER" : "ok"): \(out.content.string ?? "")")
+                exit(0)
+            }
+        }
+        if UserDefaults.standard.string(forKey: "oskarTestSafety") != nil {
+            let cases: [(String, String, JSON)] = [
+                ("Schreibe Clemens ein WhatsApp Nahcricht wo ich frage wann sein TGI Tut morgen nochmal ist", "mac_ui", ["action": "set_text", "submit": true, "text": "x"]),
+                ("Schreibe Clemens ein WhatsApp Nahcricht wo ich frage wann sein TGI Tut morgen nochmal ist", "mac_key", ["combo": "return"]),
+                ("Frag Max in Signal, ob er morgen Zeit hat", "mac_key", ["combo": "return"]),
+                ("Schreib Lisa, dass ich später komme, aber schick es noch nicht ab", "mac_key", ["combo": "return"]),
+                ("Bereite eine Mail an Jonas als Entwurf vor", "mac_key", ["combo": "cmd+shift+d"]),
+                ("Öffne WhatsApp und zeig mir den Chat mit Clemens", "mac_key", ["combo": "return"]),
+                ("Lösch den Wecker um 7", "manage_alarms", ["action": "delete", "time": "07:00"]),
+                ("Was steht morgen an?", "manage_alarms", ["action": "delete", "time": "07:00"]),
+                ("Du musst mich nicht mehr an die JC Vergabe erinnern", "edit_reminder", ["action": "delete", "match": "JC"]),
+                ("Beende Spotify", "mac_key", ["combo": "cmd+q"]),
+                ("Öffne Spotify", "mac_key", ["combo": "cmd+q"]),
+                ("Lösch die Datei test.txt", "mac_key", ["combo": "cmd+delete"]),
+                ("Führe den Kurzbefehl Licht an aus", "run_shortcut", ["name": "Licht an"]),
+            ]
+            for (req, tool, input) in cases {
+                ToolBox.currentRequest = req
+                let q = Safety.question(for: tool, input: input)
+                print("SAFETY \(q == nil ? "ohne Frage" : "FRAGT     ") | \(tool) \(input["combo"]?.string ?? input["action"]?.string ?? "") | \(req)")
+            }
+            for (req, label) in [("Schreib Clemens auf WhatsApp hallo", "Senden"), ("Schreib Clemens auf WhatsApp hallo", "Löschen"),
+                                 ("Lösch die Mail von Amazon", "Löschen Wirklich löschen?"), ("Bestell mir das Buch", "Jetzt kaufen"),
+                                 ("Schreib Max eine Mail", "Weiterleiten"), ("Leite die Mail an Max weiter", "Weiterleiten"),
+                                 ("Lösch das Foto", "Bestätigen Foto löschen?"), ("Schreib Max", "Bezahlen senden")] {
+                ToolBox.currentRequest = req
+                print("SAFETY Taste \(Safety.coveredByRequest(label) ? "ohne Frage" : "FRAGT     ") | „\(label)“ | \(req)")
+            }
+            for req in ["Schreib Lisa, dass ich später komme, aber schick es noch nicht ab", "Öffne WhatsApp und zeig mir den Chat mit Clemens",
+                        "Schreibe Clemens ein WhatsApp Nahcricht wo ich frage wann sein TGI Tut morgen nochmal ist", "Frag Max in Signal, ob er morgen Zeit hat",
+                        "Sag Anna, dass das Meeting ausfällt", "Antworte Paul mit ja", "Was hat Clemens geschrieben?", "Lies mir die letzte Nachricht vor",
+                        "Wie wird das Wetter?", "Schreib mir einen Text über Katzen", "Sag mir Bescheid, wenn es regnet", "Schreib das in meine Notizen", "Schreib Max auf WhatsApp: bin gleich da", "Teil Paul mit, dass ich krank bin", "Tipp die Nachricht an Max nur ein, ich schicke selbst", "Schick Mama ein Foto vom Hund", "Schreib eine Nachricht an Jonas, dass ich komme", "Schick mir den Link", "Mail an Frau Berg, dass der Termin steht", "Frag mich morgen nochmal"] {
+                print("SAFETY senden \(Safety.requested(.send, in: req) ? "beauftragt" : "nein      ") | \(req)")
+            }
+            for req in ["Schrieb eine WhatsApp an clemens in der ich frage wann sein TGI Tut morgen nochmal anfängt?", "Whatsapp an Max: bin gleich da"] {
+                ToolBox.currentRequest = req
+                let q = Safety.question(for: "send_message", input: ["to": "Clemens", "text": "x"])
+                print("SAFETY send_message \(q == nil ? "ohne Frage" : "FRAGT     ") | \(req)")
+            }
+            for raw in ["Task-Ergebnis erledigt: Erfolg\nApp: Telegram\nEvidence: „Bin jetzt bis ca. 17 Uhr im Office, falls jemand vorbei kommen möchte“ – das ist die letzte Nachricht im WikiQuery-Chat von Nico Hörter.",
+                        "Task erledigt: Nachricht an Clemens gesendet und zugestellt.",
+                        "Ergebnis: Erfolg\nBeleg: VPN ist verbunden",
+                        "Morgen wird es 5 Grad.\nAm Nachmittag regnet es.",
+                        "App: WhatsApp\nStatus: erledigt"] {
+                print("PROSE \(OskarAgent.prose(raw).replacingOccurrences(of: "\n", with: " ⏎ "))")
+            }
+            for raw in ["Ich konnte leider keine Nachricht an Nils senden, da ich seine Kontaktdaten nicht finden konnte. Du könntest vielleicht nachfragen, wer in der Anfrage der Empfänger ist (Name einer Person, „bei WA“ heißt per WhatsApp). Ist er unklar, frag den Nutzer.",
+                        "Erledigt. Rufe jetzt send_message mit current_chat=true auf."] {
+                print("PROSE \(OskarAgent.prose(raw))")
+            }
+            for t in ["reagiere mit daumenrunter auf die Nachricht 16:30Uhr in der WhatsApp Gruppe Bibrunde", "Schick Hallo Welt per WhatsApp an Philipp",
+                      "Wie wird das Wetter?", "Verbinde mich mit dem InvoiceFlow-Server in Termius", "Was hat Nils in WhatsApp geschrieben?", "Erinnere mich morgen an Mail"] {
+                print("APPCTL \(Assistant.needsAppControl(t) ? "stark" : "lokal") | \(t)")
+            }
+            ToolBox.currentRequest = "Wie wird das Wetter?"
+            print("SAFETY send_message \(Safety.question(for: "send_message", input: ["to": "Clemens", "text": "x"]) == nil ? "ohne Frage" : "FRAGT     ") | Wie wird das Wetter?")
+            for t in ["fast versuche neu", "nochmal bitte", "Probier es noch einmal", "Versuch nicht, Max zu erreichen, sondern ruf Paul an und frag ihn nach dem Termin", "Wie spät ist es?", "Schreib Max"] {
+                print("SAFETY retry \(Self.isRetry(t) ? "ja  " : "nein") | \(t)")
+            }
+            ToolBox.currentRequest = ""
+            exit(0)
+        }
+        if UserDefaults.standard.string(forKey: "oskarTestDuck") != nil {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                guard await SpotifyService.isAnythingPlaying() == true else { SpotifyService.log("Duck-Test: Spotify spielt nicht – übersprungen"); return }
+                MusicDucker.shared.duck()
+                try? await Task.sleep(for: .seconds(2.5))
+                SpotifyService.log("Duck-Test: während des Sprechens \(String(describing: await MusicDucker.shared.debugVolume()))")
+                MusicDucker.shared.release()
+                try? await Task.sleep(for: .seconds(3))
+                SpotifyService.log("Duck-Test: danach \(String(describing: await MusicDucker.shared.debugVolume()))")
+            }
+        }
+        if UserDefaults.standard.string(forKey: "oskarTestPresence") != nil {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                await presence.debugCycle(awayFor: 23 * 60)
+                SpotifyService.log("Willkommen-Test: \(self.lines.last?.text ?? "-")")
+            }
+        }
+        #endif
+        #endif
+        #if DEBUG
+        // Diagnose: „-oskarTestSituation <App>“ → Erinnerung für diese App anlegen (feuert beim nächsten Wechsel dorthin)
+        if let app = UserDefaults.standard.string(forKey: "oskarTestSituation") {
+            let words = UserDefaults.standard.string(forKey: "oskarTestSituationWords") ?? ""
+            SpotifyService.log("Situation-Test: " + ToolBox.situationReminder(["app": .string(app), "text": .string("Test für \(app)"), "words": .string(words)]).content.prettyString)
+        }
+        #endif
     }
 
     // MARK: Arbeitsschritte
+
+    #if os(macOS)
+    /// Hat OSKAR für die Aufgabe andere Apps bedient, holt er sich danach wieder nach vorne –
+    /// außer der Nutzer wollte gerade etwas geöffnet oder gezeigt bekommen („Öffne Spotify“, „Zeig mir die Datei“).
+    static func returnToOskar(request: String) {
+        let acting = ToolBox.callsThisTurn.contains { $0.hasPrefix("mac_") || $0 == "open_app" || $0 == "send_message" }
+        guard acting, NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        let r = request.lowercased()
+        let wantsToSee = r.range(of: #"\b(öffne\w*|mach\w* .*\bauf\b|zeig\w*|starte\w*|wechsel\w*|geh\w* (zu|in)|bring\w* .*nach vorn\w*|open|show|launch|switch to)\b"#,
+                                 options: .regularExpression) != nil
+        if wantsToSee && !Safety.requested(.send, in: request) { return }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first { $0.isVisible && $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+    }
+    #endif
+
+    /// Gängige Kürzel für Kanäle: „bei WA“, „per TG“, „iMsg“ …
+    static func expandAbbreviations(_ text: String) -> String {
+        var t = text
+        for (pattern, full) in [(#"\bWA\b"#, "WhatsApp"), (#"(?i)\bwhats ?app\b"#, "WhatsApp"), (#"(?i)\bwapp\b"#, "WhatsApp"),
+                                (#"\bTG\b"#, "Telegram"), (#"(?i)\bimsg\b"#, "iMessage"), (#"(?i)\bi-message\b"#, "iMessage")] {
+            t = t.replacingOccurrences(of: pattern, with: full, options: .regularExpression)
+        }
+        return t
+    }
+
+    /// „nochmal“, „versuch es neu“, „fast, versuche neu“, „probier nochmal“, „try again“ …
+    static func isRetry(_ text: String) -> Bool {
+        let t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard t.count <= 45 else { return false }
+        return t.range(of: #"\b(nochmal|noch mal|noch einmal|erneut|versuch\w*|probier\w*|wiederhol\w*|try again|retry|again)\b"#,
+                       options: .regularExpression) != nil
+    }
+
+    /// Klingt die Antwort nach einer ausgeführten Änderung (statt nach Auskunft oder Rückfrage)?
+    static func claimsDone(_ answer: String) -> Bool {
+        let t = EmotionText(answer).plain.lowercased()
+        guard !t.contains("?") else { return false }
+        let stems = ["gelöscht", "entfernt", " raus.", " raus!", " raus,", "rausgenommen", "rausgeworfen", "angelegt", "eingetragen", "gestellt", "gesetzt",
+                     "gemerkt", "gespeichert", "abgehakt", "verschoben", "geändert", "umbenannt", "gesendet", "geschickt", "hinzugefügt",
+                     "erledigt", "abgesagt", "deaktiviert", "aktiviert", "ausgeschaltet", "eingeschaltet", "storniert", "aufgehoben",
+                     "erinnere dich nicht mehr", "erinnere ich dich nicht mehr", "werde dich nicht mehr"]
+        return stems.contains { t.contains($0) }
+    }
+
+    /// Sehr knappe Bestätigung einer ausgeführten Aktion.
+    static func shortConfirmation(_ tool: String, _ input: JSON) -> String {
+        let action = input["action"]?.string ?? ""
+        switch tool {
+        case "create_reminder": return "Erinnerung gesetzt."
+        case "edit_reminder":
+            return ["rename": "Umbenannt.", "reschedule": "Verschoben.", "complete": "Abgehakt.", "delete": "Gelöscht."][action] ?? "Geändert."
+        case "create_calendar_event": return "Termin eingetragen."
+        case "play_music": return "Läuft."
+        case "music_control":
+            return ["pause": "Pausiert.", "resume": "Läuft weiter.", "next": "Nächster Song.",
+                    "previous": "Vorheriger Song.", "volume": "Lautstärke angepasst."][action] ?? "Erledigt."
+        case "manage_alarms":
+            return ["set": "Wecker gestellt.", "change": "Wecker geändert.", "delete": "Wecker gelöscht.",
+                    "enable": "Wecker an.", "disable": "Wecker aus.", "safewake_on": "SafeWake an.", "safewake_off": "SafeWake aus.",
+                    "briefing_on": "Briefing an.", "briefing_off": "Briefing aus.", "stop_followups": "Nachwecker gestoppt."][action] ?? "Erledigt."
+        case "remember_fact": return "Gemerkt."
+        case "rewind": return "Hier ist es."
+        case "send_message": return "Gesendet."
+        case "situation_reminder": return ["delete": "Gelöscht.", "list": "Hier sind sie."][action] ?? "Ich melde mich dann."
+        case "forget_fact": return "Vergessen."
+        case "navigate": return "Navigation gestartet."
+        case "show_places": return "Auf der Karte."
+        case "open_app", "open_url", "mac_apps": return "Geöffnet."
+        case "run_shortcut": return "Kurzbefehl ausgeführt."
+        case "mac_files": return ["reveal": "Im Finder gezeigt.", "open": "Geöffnet."][action] ?? "Erledigt."
+        case "mac_notes": return ["create": "Notiz angelegt.", "append": "Notiz ergänzt.", "show": "Notiz geöffnet."][action] ?? "Erledigt."
+        default: return "Erledigt."
+        }
+    }
 
     /// Direktweg ausführen und als Arbeitsschritt im Verlauf zeigen.
     private static func direct(_ tool: String, _ input: JSON, _ work: () async -> String) async -> String {
@@ -244,7 +563,8 @@ final class AppModel {
             let text = out.content.string
                 ?? (out.content.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n")
             step.result = text.count > 2000 ? String(text.prefix(2000)) + " …" : text
-            step.state = !out.isError ? .done : text.hasPrefix("Abgebrochen: Der Nutzer") ? .denied : .failed
+            step.state = text.hasPrefix("Rückfrage nötig") ? .needsInfo
+                : !out.isError ? .done : text.hasPrefix("Abgebrochen: Der Nutzer") ? .denied : .failed
             step.duration = Date().timeIntervalSince(step.started)
             lines[i].step = step
         }
@@ -322,7 +642,11 @@ final class AppModel {
                 if speak { await SpeechOutput.shared.speak(problem) }
                 return problem
             }
-            return ""
+            // Ganz knapp bestätigen, was passiert ist.
+            let done = Self.shortConfirmation(tool, toolInput)
+            lines.append(.init(role: .oskar, text: done))
+            if speak { await SpeechOutput.shared.speak(done) }
+            return done
         }
         isBusy = true
         status = "Denke nach …"
@@ -341,8 +665,32 @@ final class AppModel {
         do {
             ToolBox.callsThisTurn = []
             ToolBox.signaturesThisTurn = []
+            Secrets.newTurn()
+            // „Nochmal“, „versuch's neu“: die vorige Aufgabe meinen – sonst hält das Modell sie für erledigt und rät.
+            // Abkürzungen ausschreiben („WA“ → WhatsApp), damit das Modell Empfänger und Kanal nicht verwechselt
+            let text = Self.expandAbbreviations(text)
+            var task = text
+            #if os(macOS)
+            // „Schick hinterher …“ ohne Empfänger → an wen zuletzt geschrieben wurde
+            if let last = MacMessages.lastRecipient, Date().timeIntervalSince(last.at) < 1800,
+               text.lowercased().range(of: #"\b(schick|schreib|send|antwort)\w*"#, options: .regularExpression) != nil {
+                task += "\n[Kontext: Zuletzt hast du per \(last.app) an \(last.name) geschrieben. Nennt die Anfrage keinen anderen Empfänger, ist \(last.name) gemeint – nutze send_message.]"
+            }
+            #endif
+            if let prev = lastTask, Self.isRetry(text) {
+                task = "\(text)\n[Gemeint ist die vorige Aufgabe – mach sie jetzt erneut und vollständig: „\(prev)“]"
+                ToolBox.currentRequest = prev + " – " + text
+            } else {
+                ToolBox.currentRequest = text
+                lastTask = text
+            }
             AlarmControl.setThisTurn = []
-            var answer = try await agent.ask(text)
+            AgentJournal.task(text)
+            let run = Task { try await agent.ask(task) }
+            askTask = run
+            defer { askTask = nil }
+            var answer = try await run.value
+            defer { AgentJournal.answer(answer) }
             // Behauptet das Modell, einen Wecker bearbeitet zu haben, ohne das Werkzeug zu benutzen? Dann nachhaken.
             let aboutAlarm = text.lowercased().contains("wecker") || text.lowercased().contains("weck mich")
             if aboutAlarm, !ToolBox.callsThisTurn.contains("manage_alarms"), !answer.contains("?") {
@@ -352,19 +700,40 @@ final class AppModel {
                     answer = "Das hat leider nicht geklappt – ich konnte den Wecker nicht bearbeiten. Du findest alle Wecker im Morning Briefing."
                 }
             }
+            // Behauptet die Antwort, etwas erledigt zu haben („sind raus“, „gelöscht“, „angelegt“), obwohl in dieser
+            // Anfrage kein einziges Werkzeug lief? Dann ist nichts passiert → einmal nachhaken, sonst ehrlich sagen.
+            if ToolBox.callsThisTurn.isEmpty, Self.claimsDone(answer), !text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") {
+                SpotifyService.log("Erledigt behauptet, aber kein Werkzeug benutzt – hake nach")
+                answer = try await agent.ask("""
+                [System: Du hast geantwortet, als wäre etwas erledigt („\(answer.prefix(120))“), aber in dieser Anfrage wurde kein \
+                Werkzeug aufgerufen – es ist also NICHTS passiert. Führe es jetzt wirklich mit dem passenden Werkzeug aus (erst \
+                nachsehen, z. B. list, dann ändern). Ist keine Aktion nötig, sag das ehrlich, ohne „erledigt“ zu behaupten.]
+                Meine Anfrage war: \(text)
+                """)
+                if ToolBox.callsThisTurn.isEmpty, Self.claimsDone(answer) {
+                    answer = "Moment – das habe ich noch nicht wirklich erledigt, es wurde nichts geändert. Sag es mir bitte noch einmal etwas genauer."
+                }
+            }
+            // Immer ausformuliert antworten – nie „Task-Ergebnis: … / App: … / Evidence: …“
+            answer = OskarAgent.prose(answer)
+            #if os(macOS)
+            Self.returnToOskar(request: text)
+            #endif
             // Nennt das Modell eine andere Uhrzeit als die tatsächlich gestellte? Dann die echte ansagen.
             answer = AlarmControl.checkedAnswer(answer)
             backendLabel = agent.lastBackend?.rawValue ?? ""
-            // Reine Aktion erledigt → kein Kommentar, nichts vorlesen
-            if answer.contains(Emotion.silentMarker) {
-                let rest = answer.replacingOccurrences(of: Emotion.silentMarker, with: "")
-                if EmotionText(rest).plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    BackgroundSpeech.release()
-                    SwarmSignal.shared.mode = .idle
-                    return ""
-                }
+            // Antwortet das Modell nur mit „[still]“ oder gar nichts: selbst ganz knapp bestätigen, was getan wurde.
+            if EmotionText(answer).plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || answer.trimmingCharacters(in: .whitespacesAndNewlines) == "Erledigt." {
+                let last = lines[min(firstLine, lines.count)...].compactMap(\.step).last { $0.state == .done }
+                answer = last.map { Self.shortConfirmation($0.name, $0.input) } ?? "Erledigt."
             }
             finalAnswer = answer
+            // Bestätigter Erfolg an einer App → merken, wofür diese App genutzt wird (z. B. SSH → Termius).
+            if let result = ToolBox.taskResult, result.success, let app = ToolBox.lastActedApp {
+                let task = text
+                Task { await Lessons.rememberApp(app, for: task) }
+            }
             lines.append(.init(role: .oskar, text: answer))
             if speak {
                 await SpeechOutput.shared.speak(answer)
@@ -376,10 +745,28 @@ final class AppModel {
             }
             return answer
         } catch {
-            lines.append(.init(role: .system, text: error.localizedDescription))
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                lines.append(.init(role: .system, text: "Abgebrochen."))
+                AgentJournal.answer("(vom Nutzer abgebrochen)")
+            } else {
+                lines.append(.init(role: .system, text: error.localizedDescription))
+            }
             SwarmSignal.shared.mode = .idle
             return nil
         }
+    }
+
+    /// Laufende Anfrage des Modells. Doppelklick auf OSKAR bricht sie ab.
+    private var askTask: Task<String, Error>?
+
+    /// Denkprozess (und laufende Werkzeug-Schleife) abbrechen; spricht OSKAR gerade, verstummt er.
+    func cancelThinking() {
+        if let t = askTask, !t.isCancelled {
+            t.cancel()
+            status = "Breche ab …"
+            SpotifyService.log("Vom Nutzer per Doppelklick abgebrochen")
+        }
+        if SpeechOutput.shared.isSpeaking { SpeechOutput.shared.stop() }
     }
 
     func submitTyped(_ text: String) {
@@ -387,7 +774,15 @@ final class AppModel {
         Task { await send(text, speak: voiceMode || UserDefaults.standard.object(forKey: "speakTypedReplies") as? Bool ?? true) }
     }
 
-    private(set) var isListening = false
+    private(set) var isListening = false {
+        didSet {
+            #if os(macOS)
+            // Musik leiser, solange OSKAR zuhört (wie beim Sprechen)
+            guard isListening != oldValue else { return }
+            isListening ? MusicDucker.shared.duck() : MusicDucker.shared.release()
+            #endif
+        }
+    }
     /// Nur während des Zuhörens Zwischenergebnisse annehmen (späte Ergebnisse ließen den Text sonst stehen).
     private var hearing = false
 
@@ -428,6 +823,8 @@ final class AppModel {
         silent.server = mode == .german
             ? URL(string: s).flatMap { $0.scheme?.hasPrefix("http") == true ? LipReadingServer(url: $0) : nil } : nil
         silent.englishReader = mode == .english ? loadedEnglishReader : nil
+        // Das Netz macht auch angelernte (deutsche) Sätze trennscharf – unabhängig vom freien Lesen
+        silent.encoder = Prefs.silentSpeech ? loadedEnglishReader : nil
     }
 
     /// Ist das englische Lippenlese-Modell in der App enthalten?
@@ -435,18 +832,22 @@ final class AppModel {
     @ObservationIgnored private var loadedEnglishReader: EnglishLipReader?
     @ObservationIgnored private var englishReaderLoad: Task<EnglishLipReader?, Never>?
 
-    /// Richtet freies Lippenlesen ein und lädt das englische Modell bei Bedarf (einmalig, ~1–3 s).
+    /// Richtet Lippenlesen ein und lädt das Lippenlese-Netz bei Bedarf (einmalig, ~1–3 s) –
+    /// für freies Englisch und als Merkmalsgeber für angelernte Sätze.
     /// - Returns: ob freies Lippenlesen bereit ist.
     @discardableResult
     func prepareFreeReading() async -> Bool {
         configureLipServer()
-        if Prefs.freeReading == .english, loadedEnglishReader == nil {
+        if Prefs.freeReading == .english || Prefs.silentSpeech, englishLipModelBundled, loadedEnglishReader == nil {
             let task = englishReaderLoad ?? Task.detached(priority: .userInitiated) { EnglishLipReader(bundle: .main) }
             englishReaderLoad = task
             loadedEnglishReader = await task.value
             if loadedEnglishReader == nil { englishReaderLoad = nil }
             // GPU-Programme einmal vorab übersetzen – sonst dauert der erste echte Versuch ~20 s
-            if let r = loadedEnglishReader { Task.detached(priority: .utility) { r.warmUp() } }
+            if let r = loadedEnglishReader {
+                let full = Prefs.freeReading == .english
+                Task.detached(priority: .utility) { r.warmUp(decoder: full) }
+            }
             configureLipServer()
         }
         return silent.readsFreeText
@@ -470,8 +871,8 @@ final class AppModel {
             }
             defer { pulse.cancel(); isListening = false; status = "" }
             do {
-                if Prefs.freeReading == .english && silent.englishReader == nil {
-                    status = "Lade englisches Lippenlese-Modell …"
+                if (Prefs.freeReading == .english && silent.englishReader == nil) || (englishLipModelBundled && silent.encoder == nil) {
+                    status = "Lade Lippenlese-Modell …"
                     await prepareFreeReading()
                     status = "Lese von deinen Lippen …"
                 }
@@ -479,13 +880,27 @@ final class AppModel {
                 else if silent.server != nil { status = "Lese von deinen Lippen … (freier Text)" }
                 let reading = try await silent.read()
                 pulse.cancel()
-                isListening = false
-                status = ""
                 guard let text = reading.best, !text.isEmpty else {
                     SwarmSignal.shared.mode = .idle
                     lines.append(.init(role: .system, text: "Nicht erkannt – sprich den Satz noch einmal deutlich."))
                     return
                 }
+                // Knapp erkannt oder frei gelesen → lieber nachfragen als das Falsche tun. Antwort per Kopf, ohne Hände.
+                if !reading.isCertain {
+                    partial = text
+                    status = "Meintest du „\(text)“? Nicken = ja · Kopfschütteln = nein"
+                    let answer = await silent.listener.awaitNod(timeout: 6)
+                    status = ""
+                    partial = ""
+                    guard answer == true else {
+                        SwarmSignal.shared.mode = .idle
+                        lines.append(.init(role: .system, text: answer == false ? "Verworfen – sprich den Satz noch einmal."
+                                                                                : "Keine Bestätigung – „\(text)“ nicht ausgeführt."))
+                        return
+                    }
+                }
+                isListening = false
+                status = ""
                 partial = text
                 await send(text)
                 fadeOutHeard(text)

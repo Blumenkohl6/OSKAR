@@ -30,6 +30,8 @@ struct RootView: View {
                 // Chat offen → Schwarm tritt weichgezeichnet in den Hintergrund
                 .blur(radius: showInput ? 14 : 0)
                 .opacity(showInput ? 0.7 : 1)
+                // Doppelklick bricht den Denkprozess ab (muss vor dem Einzelklick stehen)
+                .onTapGesture(count: 2) { model.cancelThinking() }
                 .onTapGesture { model.tapToTalk() }
                 #if DEBUG
                 // Debug: langer Druck schaltet die Schwarm-Modi durch (zum Begutachten ohne Modell).

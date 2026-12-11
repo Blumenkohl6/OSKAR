@@ -100,7 +100,7 @@ enum BriefingService {
             + (skip.isEmpty ? "" : " Erwähne NICHT: " + skip.joined(separator: ", ") + " – der Nutzer möchte das nicht hören.")
     }
 
-    private static let songRules = """
+    static let songRules = """
         Wähle außerdem einen real existierenden, bekannten Song zum Aufwachen. Rangfolge:
 
         1. Besonderer Anlass heute hat Vorrang: Adventszeit, Nikolaus, Weihnachten → Weihnachtssong; \
@@ -114,7 +114,16 @@ enum BriefingService {
         Gib song_query als präzisen Spotify-Suchbegriff "Titel Künstler" an und begründe die Wahl in song_reason.
         """
 
-    static func generate(now: Date = Date()) async throws -> Briefing {
+    /// Gesammelte Fakten für Briefing und Radioshow.
+    struct Gathered {
+        var facts: [String]
+        var eventTitles: [String]
+        var reminderTitles: [String]
+        var canLeave: Bool
+    }
+
+    /// Sammelt Termine, Wetter, Erinnerungen, Anlässe (nur die eingeschalteten Inhalte).
+    static func gather(now: Date = Date()) async -> Gathered {
         let cal = Calendar.current
         let endOfDay = cal.date(bySettingHour: 23, minute: 59, second: 0, of: now)!
         let location = await LocationService.shared.current()
@@ -173,6 +182,20 @@ enum BriefingService {
         let recent = Prefs.recentSongs
         if music == .auto, !recent.isEmpty { facts.append("Zuletzt gespielte Weck-Songs (nicht wiederholen): " + recent.joined(separator: "; ")) }
 
+        if use(.news) {
+            let news = await NewsService.headlines()
+            facts.append(news.isEmpty ? "Nachrichten: nicht verfügbar." : "Schlagzeilen (\(NewsService.sourceName)): " + news.prefix(5).joined(separator: " | "))
+        }
+        return Gathered(facts: facts,
+                        eventTitles: events.map { spokenTitle($0.title) } + allDay.map { spokenTitle($0.title) },
+                        reminderTitles: reminders.map(\.title), canLeave: travel != nil)
+    }
+
+    static func generate(now: Date = Date()) async throws -> Briefing {
+        let g = await gather(now: now)
+        let use = Prefs.briefingIncludes
+        let music = Prefs.briefingMusic
+        let facts = g.facts
         let system = """
         Du bist OSKAR und weckst den Nutzer mit einem kurzen gesprochenen Morgenbriefing (Morning Briefing).
         WICHTIGSTE REGEL: Verwende ausschließlich die Fakten aus der Nutzernachricht. Erfinde nichts – keine Termine, \
@@ -189,16 +212,18 @@ enum BriefingService {
         kurzen Satz mit genau der Minutenzahl aus den Fakten (Form: „Mach dich in etwa <Minuten> auf den Weg.“) – \
         keine Fahrzeit und keine Abfahrtsuhrzeit.
         Sprache: \(Prefs.language.hasPrefix("en") ? "Englisch" : "Deutsch").
+        \(Prefs.briefingFormat == .radio ? "Du sprichst wie ein Radiomoderator über den bereits laufenden Song. \(music == .none ? "" : "Nenne am Ende kurz den Song, der gerade läuft – mit Titel und Künstler wie in song_query.")" : "")
         \(use(.occasion) ? "Ist heute ein besonderer Anlass, erwähne ihn kurz im Briefing." : "Erwähne keine Anlässe oder Feiertage.")
-        \(Prefs.personaPrompt(limit: 1500))
+        Sprich nur über die Fakten – nichts aus früheren Gesprächen, Notizen, Wünschen oder Aufgaben.
+        \(Prefs.personality.promptBlock)
         Im Briefing-Text darfst du Emotions-Tags setzen (zählen nicht als Wörter). \(Emotion.promptHint)
 
         \(music == .auto ? "" : "Es wird kein Song ausgewählt: song_query und song_reason leer lassen. Erwähne keine Musik.")
         \(music == .auto ? songRules : "")
         """
         let factText = facts.joined(separator: "\n")
-        let eventTitles = events.map { spokenTitle($0.title) } + allDay.map { spokenTitle($0.title) }
-        let reminderTitles = reminders.map(\.title)
+        let eventTitles = g.eventTitles
+        let reminderTitles = g.reminderTitles
         var lastError: Error?
         for backend in try Assistant.plan() {
             do {
@@ -215,7 +240,7 @@ enum BriefingService {
                     #endif
                 }
                 // Faktencheck: Sätze über Termine/Erinnerungen, die nicht in den Daten stehen, fliegen raus
-                let checked = ground(b.briefing, events: eventTitles, reminders: reminderTitles, canLeave: travel != nil)
+                let checked = ground(b.briefing, events: eventTitles, reminders: reminderTitles, canLeave: g.canLeave)
                 if checked != b.briefing { SpotifyService.log("Briefing-Faktencheck (\(backend.rawValue)) hat Erfundenes entfernt") }
                 b = Briefing(briefing: checked, language: b.language, song_query: b.song_query, song_reason: b.song_reason)
                 return b

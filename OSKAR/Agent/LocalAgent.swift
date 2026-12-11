@@ -53,6 +53,7 @@ final class LocalAgent {
         Gesuchte Orte nach dem Antworten mit show_places auf der Karte zeigen, bei „bring mich hin“ navigate. \
         \(AppAction.promptLine) \
         Sag nicht vorschnell, dass etwas nicht geht – such mit deinen Werkzeugen eine Lösung. \
+        Fehlt Wesentliches (woran erinnert werden soll, worum es beim Termin geht), frag erst nach, statt etwas anzulegen. \
         Datumsangaben für Werkzeuge im Format yyyy-MM-dd'T'HH:mm in lokaler Zeit.
         \(Prefs.personaPrompt(limit: 1200))
         \(Emotion.silentHint)
@@ -61,8 +62,13 @@ final class LocalAgent {
     }
 
     private func makeSession() -> LanguageModelSession {
-        let tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(),
+        var tools: [any Tool] = [CalendarTool(), CreateEventTool(), RemindersTool(), CreateReminderTool(), EditReminderTool(),
                                  WeatherTool(), TravelTool(), MusicTool(), MusicControlTool(), RememberTool(), ForgetTool(), AlarmTool(), BrowserTool(), PlacesTool(), ShowPlacesTool(), NavigateTool(), OpenAppTool()]
+        #if os(macOS)
+        tools.append(SituationReminderTool())
+        tools.append(RewindAgentTool())
+        tools.append(SendMessageAgentTool())
+        #endif
         let s = LanguageModelSession(tools: tools, instructions: Self.instructions)
         sessionPersona = Prefs.personaVersion
         s.prewarm()
@@ -188,6 +194,24 @@ struct CreateReminderTool: Tool {
 }
 
 @available(iOS 26.0, macOS 26.0, *)
+struct EditReminderTool: Tool {
+    let name = "edit_reminder"
+    let description = "Ändert eine bestehende Erinnerung: umbenennen, verschieben, abhaken oder löschen."
+    @Generable struct Arguments {
+        @Guide(description: "Titel oder eindeutiger Teil der Erinnerung") var match: String
+        @Guide(description: "rename, reschedule, complete oder delete") var action: String
+        @Guide(description: "Neuer Titel bei rename, sonst leer") var newTitle: String
+        @Guide(description: "Neue Fälligkeit yyyy-MM-dd'T'HH:mm bei reschedule, sonst leer") var due: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["match": .string(a.match), "action": .string(a.action)]
+        if !a.newTitle.isEmpty { input["new_title"] = .string(a.newTitle) }
+        if !a.due.isEmpty { input["due"] = .string(a.due) }
+        return await runTool(name, .object(input))
+    }
+}
+
+@available(iOS 26.0, macOS 26.0, *)
 struct WeatherTool: Tool {
     let name = "get_weather"
     let description = "Aktuelles Wetter und Vorhersage für heute am Standort des Nutzers."
@@ -233,6 +257,56 @@ struct RememberTool: Tool {
         await runTool(name, ["text": .string(a.text)])
     }
 }
+
+@available(iOS 26.0, macOS 26.0, *)
+struct SituationReminderTool: Tool {
+    let name = "situation_reminder"
+    let description = "Erinnert in einer Situation statt zu einer Uhrzeit: wenn eine App vorne ist (optional mit Wörtern im Fenstertitel, z. B. Termius + InvoiceFlow), wenn ein Termin beginnt, im WLAN X oder wenn der Nutzer wieder am Mac ist."
+    @Generable struct Arguments {
+        @Guide(description: "Woran erinnert wird, kurz") var text: String
+        @Guide(description: "app, meeting, wifi oder back") var when: String
+        @Guide(description: "Bei app: App-Name, sonst leer") var app: String
+        @Guide(description: "Kommagetrennte Wörter im Fenstertitel, Termin oder WLAN-Namen, sonst leer") var words: String
+        @Guide(description: "Wie oft: 1 = einmalig, z. B. 3 = die nächsten 3 Male, 0 = jedes Mal") var times: Int
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, ["text": .string(a.text), "when": .string(a.when), "app": .string(a.app), "words": .string(a.words), "times": .int(a.times)])
+    }
+}
+
+#if os(macOS)
+@available(macOS 26.0, *)
+struct RewindAgentTool: Tool {
+    let name = "rewind"
+    let description = "Gedächtnis des Macs: sucht in dem, was früher auf dem Bildschirm war (Text, Fenster, Apps), zeigt was zu einer Zeit offen war, fasst einen Zeitraum zusammen oder wandelt die letzten Sekunden Ton in Text."
+    @Generable struct Arguments {
+        @Guide(description: "search, at, summary oder audio") var action: String
+        @Guide(description: "Bei search: Suchwörter, sonst leer") var query: String
+        @Guide(description: "Bei at: Zeitpunkt ISO 8601 lokal, z. B. 2026-12-10T15:00; bei summary: Beginn; sonst leer") var time: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        var input: [String: JSON] = ["action": .string(a.action), "query": .string(a.query)]
+        if !a.time.isEmpty { input[a.action == "summary" ? "from" : "time"] = .string(a.time) }
+        return await runTool(name, .object(input))
+    }
+}
+#endif
+
+#if os(macOS)
+@available(iOS 26.0, macOS 26.0, *)
+struct SendMessageAgentTool: Tool {
+    let name = "send_message"
+    let description = "Schickt eine WhatsApp- oder iMessage-Nachricht an eine Person aus den Kontakten. Du KANNST Nachrichten schicken – benutze dafür immer dieses Werkzeug. Der Nutzer gibt vorher im Freigabe-Fenster sein OK."
+    @Generable struct Arguments {
+        @Guide(description: "Name des Empfängers, z. B. Clemens") var to: String
+        @Guide(description: "Die Nachricht, so wie der Nutzer sie schicken würde") var text: String
+        @Guide(description: "whatsapp oder imessage") var app: String
+    }
+    func call(arguments a: Arguments) async throws -> String {
+        await runTool(name, .object(["to": .string(a.to), "text": .string(a.text), "app": .string(a.app.isEmpty ? "whatsapp" : a.app)]))
+    }
+}
+#endif
 
 @available(iOS 26.0, macOS 26.0, *)
 struct PlacesTool: Tool {

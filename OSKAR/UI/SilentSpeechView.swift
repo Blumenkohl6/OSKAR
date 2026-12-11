@@ -66,6 +66,9 @@ struct SilentSpeechView: View {
     @State private var busyPhrase: UUID?
     @State private var testing = false
     @State private var message = ""
+    @State private var checks: [UUID: PhraseCheck] = [:]
+    @State private var checking = false
+    @State private var nodTesting = false
 
     private let glow = Color(red: 0.42, green: 0.72, blue: 1)
     private static let suggestions = ["Pause", "Weiter", "Nächster Song", "Wie wird das Wetter?",
@@ -78,6 +81,7 @@ struct SilentSpeechView: View {
         Form {
             Section {
                 Toggle("Lautlos sprechen", isOn: $enabled)
+                    .onChange(of: enabled) { _, on in if on { loadModel() } else { model.configureLipServer() } }
                 Toggle("Angelernte Sätze verwenden", isOn: $usePhrases)
                     .onChange(of: usePhrases) { _, v in silent.usesPhrases = v }
                 Picker("Erkennung", selection: $strictness) {
@@ -87,7 +91,7 @@ struct SilentSpeechView: View {
                 }
                 .onChange(of: strictness) { _, v in silent.strictness = Float(v) }
             } footer: {
-                Text("Ist es an, liest OSKAR beim Antippen des Schwarms von deinen Lippen statt zuzuhören – über die Frontkamera, nur auf dem Gerät. Er erkennt die Sätze, die du unten anlernst; jeder erkannte Satz wird wie gesprochen ausgeführt. Großzügig erkennt mehr, streng irrt seltener.")
+                Text("Ist es an, liest OSKAR beim Antippen des Schwarms von deinen Lippen statt zuzuhören – über die Frontkamera, nur auf dem Gerät. Er erkennt die Sätze, die du unten anlernst. Eindeutige Treffer führt er sofort aus; ist er unsicher, fragt er nach: nicken = ja, Kopf schütteln = nein. Großzügig erkennt mehr, streng fragt öfter nach.")
             }
 
             Section {
@@ -151,6 +155,10 @@ struct SilentSpeechView: View {
                             Text(p.samples.isEmpty ? "noch nicht angelernt"
                                  : (p.isTrained ? "angelernt · \(p.samples.count) Beispiele" : "\(p.samples.count) von \(Phrase.recommendedSamples) Beispielen"))
                                 .font(.caption).foregroundStyle(p.isTrained ? glow : .secondary)
+                            if let hint = hint(for: p) {
+                                Label(hint.text, systemImage: hint.ok ? "checkmark.seal" : "exclamationmark.triangle")
+                                    .font(.caption).foregroundStyle(hint.ok ? glow : .orange)
+                            }
                         }
                         Spacer()
                         Toggle("Aktiv", isOn: Binding(get: { p.isEnabled }, set: { silent.setEnabled(p.id, $0) }))
@@ -186,7 +194,7 @@ struct SilentSpeechView: View {
                     }
                 }
             } header: { Text("Sätze") } footer: {
-                Text("„Anlernen“: Schau in die Frontkamera, halte kurz den Mund still, dann sprich den Satz lautlos – deutlich, in deinem normalen Tempo. Pro Satz \(Phrase.recommendedSamples)×. Ähnlich aussehende Sätze (z. B. „Lauter“/„Leiser“) brauchen mehr Beispiele.")
+                Text("„Anlernen“: Schau in die Frontkamera, halte kurz den Mund still, dann sprich den Satz lautlos – deutlich, in deinem normalen Tempo – und halt danach kurz still. Pro Satz \(Phrase.recommendedSamples)×. OSKAR vergleicht die Mundbewegung mit seinem Lippenlese-Netz; ältere Beispiele ohne Netz bitte neu anlernen. Sätze, die auf den Lippen gleich aussehen (z. B. „Lauter“/„Leiser“), meldet der Selbsttest – wähl dann unterschiedlichere Wörter.")
             }
 
             Section {
@@ -194,6 +202,10 @@ struct SilentSpeechView: View {
                     .disabled(recording || ((silent.trainedPhrases.isEmpty || !usePhrases) && freeMode == .off))
                 Button { test(freeOnly: true) } label: { Label("Nur freie Erkennung testen", systemImage: "text.bubble") }
                     .disabled(recording || freeMode == .off)
+                Button { testNod() } label: { Label("Bestätigung testen (nicken / Kopf schütteln)", systemImage: "person.crop.circle.badge.questionmark") }
+                    .disabled(recording)
+                Button { runCheck() } label: { Label(checking ? "Prüfe …" : "Selbsttest: Wie zuverlässig sind meine Sätze?", systemImage: "checklist") }
+                    .disabled(recording || checking || silent.trainedPhrases.filter { $0.samples.count >= 2 }.count < 2)
                 if !message.isEmpty { Text(message).font(.callout) }
             }
         }
@@ -202,7 +214,10 @@ struct SilentSpeechView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .onAppear { silent.strictness = Float(strictness); silent.usesPhrases = usePhrases }
+        .onAppear {
+            silent.strictness = Float(strictness); silent.usesPhrases = usePhrases
+            if enabled { loadModel() }
+        }
         .onDisappear { silent.cancel() }
     }
 
@@ -212,7 +227,7 @@ struct SilentSpeechView: View {
         case .calibrating?: "Mund kurz still halten …"
         case .waiting?: busyPhrase != nil || silent.readsFreeText ? "Jetzt lautlos sprechen" : "Sprich einen angelernten Satz"
         case .speaking?: "Lese mit …"
-        case nil: "…"
+        case nil: nodTesting ? "Jetzt nicken oder den Kopf schütteln" : "…"
         }
     }
 
@@ -223,6 +238,48 @@ struct SilentSpeechView: View {
             guard let s = silent.server else { serverStatus = "Ungültige Adresse."; return }
             serverStatus = await s.isReachable() ? "Verbunden – freies Lippenlesen aktiv." : "Nicht erreichbar. Läuft der Dienst auf dem Mac?"
         }
+    }
+
+    /// Hinweis pro Satz: neu anlernen (ohne Netz) oder Ergebnis des Selbsttests.
+    private func hint(for p: Phrase) -> (text: String, ok: Bool)? {
+        if model.englishLipModelBundled, !p.samples.isEmpty, p.samples.filter({ $0.visual != nil }).count < 2 {
+            return ("Neu anlernen (\(Phrase.recommendedSamples)×) – dann erkennt OSKAR ihn mit dem Lippenlese-Netz", false)
+        }
+        guard let c = checks[p.id] else { return nil }
+        if c.isReliable { return ("Zuverlässig (\(c.correct)/\(c.total) im Selbsttest)", true) }
+        if let other = c.confusedWith { return ("Leicht verwechselbar mit „\(other)“ – nachlernen oder anders formulieren", false) }
+        return ("Unsicher (\(c.correct)/\(c.total)) – nachlernen", false)
+    }
+
+    private func testNod() {
+        testing = true; nodTesting = true
+        message = ""
+        Task {
+            let answer = await silent.listener.awaitNod(timeout: 8)
+            message = switch answer {
+            case true?: "Nicken erkannt = ja."
+            case false?: "Kopfschütteln erkannt = nein."
+            case nil: "Nichts erkannt. Nick deutlich einmal runter und wieder hoch – oder schüttel den Kopf."
+            }
+            testing = false; nodTesting = false
+        }
+    }
+
+    private func runCheck() {
+        checking = true
+        Task {
+            let result = await silent.check()
+            checks = Dictionary(uniqueKeysWithValues: result.map { ($0.phrase.id, $0) })
+            let bad = result.filter { !$0.isReliable }.count
+            message = bad == 0 ? "Alle \(result.count) Sätze sind gut unterscheidbar." : "\(bad) von \(result.count) Sätzen sind unsicher – siehe Hinweise oben."
+            checking = false
+        }
+    }
+
+    /// Lippenlese-Netz laden (macht angelernte Sätze trennscharf).
+    private func loadModel() {
+        guard model.englishLipModelBundled else { return }
+        Task { await model.prepareFreeReading() }
     }
 
     private func loadEnglish() {
@@ -245,7 +302,9 @@ struct SilentSpeechView: View {
         message = ""
         Task {
             do {
+                await model.prepareFreeReading() // Netz bereit, damit das Beispiel seine Merkmale bekommt
                 try await silent.recordSample(for: p.id)
+                checks[p.id] = nil
                 let count = silent.phrases.first { $0.id == p.id }?.samples.count ?? 0
                 message = count < Phrase.recommendedSamples
                     ? "Beispiel \(count) für „\(p.text)“ gespeichert – noch \(Phrase.recommendedSamples - count)×."
@@ -270,9 +329,11 @@ struct SilentSpeechView: View {
                 }
                 let r = try await silent.read(phrases: freeOnly ? false : usePhrases)
                 if let m = r.phrase, r.best == m.phrase.text {
-                    message = "Erkannt (angelernt): „\(m.phrase.text)“ – Sicherheit \(Int(m.confidence * 100)) %"
+                    message = m.isCertain
+                        ? "Erkannt: „\(m.phrase.text)“ – eindeutig, würde sofort ausgeführt"
+                        : "Vermutlich „\(m.phrase.text)“ – knapp, OSKAR würde per Nicken nachfragen"
                 } else if let t = r.text, !t.isEmpty {
-                    message = "Gelesen (frei): „\(t)“"
+                    message = "Gelesen (frei): „\(t)“ – OSKAR würde per Nicken nachfragen"
                 } else {
                     message = "Nichts sicher erkannt. Lern den Satz nach oder stell die Erkennung großzügiger."
                 }

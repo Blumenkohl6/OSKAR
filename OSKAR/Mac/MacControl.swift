@@ -93,6 +93,21 @@ enum MacControl {
         }
     }
 
+    /// Zeichen für Zeichen mit kurzer Pause tippen. Viele Apps (Electron, Web-Formulare, VPN-Clients) verschlucken
+    /// sonst Zeichen, wenn mehrere in einem Tastendruck-Ereignis ankommen – aus „admin“ wurde so „min“.
+    static func typeSlowly(_ text: String) async throws {
+        try requireAX()
+        for ch in text {
+            let utf16 = Array(String(ch).utf16)
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                e?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+                e?.post(tap: .cghidEventTap)
+            }
+            try await Task.sleep(for: .milliseconds(12))
+        }
+    }
+
     /// Tastenkombination, z. B. "cmd+space", "return", "cmd+shift+t".
     static func key(_ combo: String) throws {
         try requireAX()

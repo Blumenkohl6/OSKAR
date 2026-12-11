@@ -57,6 +57,12 @@ enum MacApps {
         // Kurz warten, bis das Fenster steht – sonst findet mac_ui inspect noch nichts.
         for _ in 0..<15 where !app.isFinishedLaunching { try await Task.sleep(for: .milliseconds(200)) }
         try await Task.sleep(for: .milliseconds(400))
+        // Läuft die App ohne Fenster (Fenster mit cmd+w geschlossen), ein Fenster zurückholen – wie ein Klick aufs Dock-Symbol.
+        if AXIsProcessTrusted(), !MacUI.hasWindow(app), let id = app.bundleIdentifier {
+            _ = NSAppleScript(source: "tell application id \"\(id)\" to reopen")?.executeAndReturnError(nil)
+            for _ in 0..<10 where !MacUI.hasWindow(app) { try await Task.sleep(for: .milliseconds(300)) }
+            if !MacUI.hasWindow(app) { try? MacControl.key("cmd+n"); try await Task.sleep(for: .milliseconds(800)) }
+        }
         return "\(FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")) ist geöffnet und vorne."
     }
 

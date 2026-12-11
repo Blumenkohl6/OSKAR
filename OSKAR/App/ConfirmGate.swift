@@ -19,6 +19,8 @@ final class ConfirmGate {
     /// Zusätzlich „Selbst ansehen“ anbieten (Browser).
     private(set) var offerBrowser = false
     private var continuation: CheckedContinuation<Bool, Never>?
+    /// Letzte Rückfrage blieb unbeantwortet (statt ausdrücklich abgelehnt).
+    private(set) var lastTimedOut = false
 
     /// Ohne Antwort gilt nach dieser Zeit: nicht erlaubt.
     private let timeout: Double = 90
@@ -26,6 +28,7 @@ final class ConfirmGate {
     /// Fragt den Nutzer. Liefert nur bei ausdrücklichem „Erlauben“ true.
     func ask(_ question: String, offerBrowser: Bool = false) async -> Bool {
         SpotifyService.log("Rückfrage: \(question)")
+        lastTimedOut = false
         #if os(macOS)
         return askMac(question, offerBrowser: offerBrowser)
         #else
@@ -36,7 +39,7 @@ final class ConfirmGate {
             continuation = c
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(timeout))
-                if self.continuation != nil { self.answer(false) }
+                if self.continuation != nil { self.lastTimedOut = true; self.answer(false) }
             }
         }
         #endif
@@ -63,18 +66,25 @@ final class ConfirmGate {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "OSKAR möchte etwas tun, das sich nicht einfach rückgängig machen lässt"
+        let outward = question.range(of: #"(?i)senden|abschick|schickt|weiterleit|posten|teilen|veröffentlich|mail|empfänger:"#, options: .regularExpression) != nil
+        alert.messageText = outward ? "Freigabe: OSKAR möchte etwas in deinem Namen verschicken"
+                                    : "OSKAR möchte etwas tun, das sich nicht einfach rückgängig machen lässt"
         alert.informativeText = question + "\n\nOhne Antwort wird nach \(Int(timeout)) Sekunden abgelehnt."
         // „Nicht erlauben“ zuerst = Standardtaste (Return/Esc lehnen ab, nie versehentlich erlauben).
-        let deny = alert.addButton(withTitle: "Nicht erlauben")
+        let deny = alert.addButton(withTitle: outward ? "Nicht senden" : "Nicht erlauben")
         deny.keyEquivalent = "\r"
-        let allow = alert.addButton(withTitle: "Erlauben")
+        let allow = alert.addButton(withTitle: outward ? "Senden" : "Erlauben")
         allow.keyEquivalent = ""
         if offerBrowser { alert.addButton(withTitle: "Selbst ansehen").keyEquivalent = "" }
         alert.window.level = .modalPanel
+        // Auch über Apps im Vollbild (eigener Space) sichtbar – sonst erscheint die Frage unbemerkt in OSKARs Space.
+        alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         NSApp.activate(ignoringOtherApps: true)
-        let timer = Timer(timeInterval: timeout, repeats: false) { _ in NSApp.abortModal() }
+        NSSound(named: "Glass")?.play() // hörbar, falls man gerade nicht hinschaut (Sprachbedienung)
+        NSApp.requestUserAttention(.criticalRequest)
+        var timedOut = false
+        let timer = Timer(timeInterval: timeout, repeats: false) { _ in timedOut = true; NSApp.abortModal() }
         RunLoop.main.add(timer, forMode: .modalPanel)
         let response = alert.runModal()
         timer.invalidate()
@@ -84,7 +94,8 @@ final class ConfirmGate {
             previous.activate()
         }
         let ok = response == .alertSecondButtonReturn
-        SpotifyService.log("Rückfrage beantwortet: \(ok ? "erlaubt" : "abgelehnt")")
+        lastTimedOut = timedOut
+        SpotifyService.log("Rückfrage beantwortet: \(ok ? "erlaubt" : timedOut ? "keine Antwort" : "abgelehnt")")
         return ok
     }
     #endif

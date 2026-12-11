@@ -28,6 +28,30 @@ enum Pronunciation {
         "The Beatles": "The Bietels", "Beatles": "Bietels", "YouTube": "Ju-Tjub", "WhatsApp": "Wotts-Äpp",
         "Google": "Guhgel", "Microsoft": "Maikrosoft", "Zoom": "Suhm", "E-Mail": "I-Mehl", "Email": "I-Mehl",
         "Weekend": "Wiekend", "Coach": "Kohtsch", "Fitness": "Fittness", "Workout": "Wörkaut",
+        // Arbeit & Technik
+        "Server": "Sörwer", "Release": "Rilies", "Releases": "Rilieses", "Browser": "Brauser", "Download": "Daunloud",
+        "Downloads": "Daunlouds", "Upload": "Apploud", "Login": "Lockinn", "Logout": "Lockaut", "Account": "Äkaunt",
+        "Password": "Passwörd", "Session": "Säschen", "Host": "Houst", "Hosts": "Housts", "Cloud": "Klaud",
+        "Online": "Onnlein", "Offline": "Offlein", "Settings": "Settings", "Feature": "Fietscher", "Features": "Fietschers",
+        "Bug": "Bagg", "Bugs": "Baggs", "Code": "Kohd", "Deploy": "Diploi", "Backend": "Bäckend", "Frontend": "Frontend",
+        "Software": "Softwär", "Hardware": "Hardwär", "Computer": "Kompjuter", "Laptop": "Läpptopp", "Desktop": "Desktopp",
+        "Display": "Displei", "Screen": "Skrien", "Screenshot": "Skrienschott", "Tool": "Tuhl", "Tools": "Tuhls",
+        "Chat": "Tschätt", "Chats": "Tschätts", "Link": "Link", "Links": "Links", "Shortcut": "Schortkatt",
+        "Shortcuts": "Schortkatts", "Ticket": "Tickett", "Support": "Sapport", "Newsletter": "Njusletter",
+        "Inbox": "Innbocks", "Spam": "Spämm", "Startup": "Startapp", "Manager": "Mänätscher", "Business": "Bisness",
+        "Office": "Offiss", "Workflow": "Wörkflou", "Dashboard": "Däschbord", "Invoice": "Invois", "InvoiceFlow": "Invois-Flou",
+        "Flow": "Flou", "Termius": "Törmius", "OpenVPN": "Open V P N", "Connect": "Konnekt", "GitHub": "Gitt-Habb",
+        "Slack": "Släck", "Notion": "Nohschen", "Outlook": "Autluck", "Chrome": "Krohm", "Firefox": "Feierfox",
+        "Finder": "Fainder", "Xcode": "Ex-Kohd", "Safari": "Safari", "AirPods": "Ähr-Potts", "Smartphone": "Smartfohn",
+        "Podcast": "Podkahst", "Streaming": "Strieming", "Stream": "Striem", "Timer": "Teimer", "Reminder": "Rimeinder",
+        "Notes": "Nouts", "Shortlist": "Schortlist", "Online-Meeting": "Onnlein-Mieting", "Remote": "Rimout", "Call-in": "Kohl-in",
+        // Alltag & Musik
+        "Okay": "Okeh", "OK": "Okeh", "Sorry": "Sorri", "Happy": "Häppi", "Cool": "Kuhl", "Nice": "Neis", "Easy": "Iesi",
+        "Lunch": "Lantsch", "Brunch": "Brantsch", "Dinner": "Dinner", "Coffee": "Koffi", "Running": "Ranning",
+        "Jogging": "Dschogging", "Track": "Träck", "Tracks": "Träcks", "Shuffle": "Schaffel", "Skip": "Skipp",
+        "Cover": "Kawer", "Remix": "Riemix", "Live": "Leif", "Charts": "Tschahrts", "Single": "Singel", "Artist": "Artist",
+        "Feature-Track": "Fietscher-Träck", "Party": "Parti", "Event": "Iwent", "Events": "Iwents", "Weekend-Trip": "Wiekend-Trip",
+        "Lifestyle": "Leifsteil", "Like": "Leik", "Likes": "Leiks", "Post": "Poust", "Story": "Stori", "Feed": "Fied",
     ]
 
     private static let key = "pronunciationEntries"
