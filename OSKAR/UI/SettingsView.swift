@@ -22,11 +22,17 @@ struct SettingsView: View {
     @State private var modelID = Prefs.model
     @State private var computerControl = Prefs.computerControl
     @AppStorage("speakTypedReplies") private var speakTypedReplies = true
+    #if os(macOS)
+    @AppStorage("duckMusic") private var duckMusic = true
+    @AppStorage("duckLevel") private var duckLevel = 50
+    #endif
+    @AppStorage("builtInMicWithBluetooth") private var builtInMicWithBluetooth = true
     @AppStorage("chatHeight") private var chatHeight: Double = 460
     @AppStorage("chatFontSize") private var chatFontSize: Double = 15
     @AppStorage("chatFontDesign") private var chatFontDesign = "default"
     @State private var musicVisualizer = Prefs.musicVisualizer
     @State private var voiceID = Prefs.voiceID
+    @State private var speechRate = Prefs.speechRate
     @AppStorage("ringSound1") private var ring1 = AlarmSound.sanft.rawValue
     @AppStorage("ringSound2") private var ring2 = AlarmSound.klassisch.rawValue
     @AppStorage("ringSound3") private var ring3 = AlarmSound.dringend.rawValue
@@ -64,6 +70,24 @@ struct SettingsView: View {
                     } label: {
                         settingsRow("Lautlos sprechen", detail: Prefs.silentSpeech ? "An – liest von den Lippen" : "Aus", symbol: "mouth")
                     }
+                    #if os(macOS)
+                    NavigationLink {
+                        PresenceView()
+                    } label: {
+                        settingsRow("Anwesenheit", detail: Prefs.presenceOn ? (Prefs.presenceVerify ? "An – prüft, wer zurückkommt" : "An") : "Aus", symbol: "figure.walk.arrival")
+                    }
+                    NavigationLink {
+                        SituationRemindersView()
+                    } label: {
+                        let n = SituationWatch.shared.reminders.count
+                        settingsRow("Erinnerungen an Situationen", detail: n == 0 ? "Keine" : n == 1 ? "1 aktiv" : "\(n) aktiv", symbol: "location.viewfinder")
+                    }
+                    NavigationLink {
+                        RewindView()
+                    } label: {
+                        settingsRow("Rewind", detail: Prefs.rewindOn ? (Prefs.rewindAudio ? "An – mit Ton-Rückblick" : "An") : "Aus", symbol: "clock.arrow.circlepath")
+                    }
+                    #endif
                     NavigationLink {
                         AboutYouView()
                     } label: {
@@ -131,8 +155,45 @@ struct SettingsView: View {
                     .onChange(of: voiceID) { _, id in Prefs.voiceID = id; testVoice() }
                     Text(SpeechOutput.voiceSummary())
                         .font(.footnote.monospaced())
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Sprechtempo")
+                            Spacer()
+                            Text("\(Int((speechRate * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        Slider(value: $speechRate, in: 0.7...1.5, step: 0.05) {
+                            Text("Sprechtempo")
+                        } minimumValueLabel: { Image(systemName: "tortoise") } maximumValueLabel: { Image(systemName: "hare") } onEditingChanged: { editing in
+                            if !editing { testVoice() }
+                        }
+                        .onChange(of: speechRate) { _, r in Prefs.speechRate = r }
+                        Text("Grundtempo, von dem aus OSKAR je nach Stimmung etwas schneller oder ruhiger spricht.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Button("Stimme testen") { testVoice() }
                     Toggle("Antworten auf getippte Fragen vorlesen", isOn: $speakTypedReplies)
+                    #if os(macOS)
+                    Toggle("Musik leiser, während OSKAR spricht oder zuhört", isOn: $duckMusic)
+                    if duckMusic {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Dann auf")
+                                Spacer()
+                                Text("\(duckLevel) % der Lautstärke").monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            Slider(value: Binding(get: { Double(duckLevel) }, set: { duckLevel = Int($0) }), in: 20...90, step: 5) {
+                                Text("Musik beim Sprechen")
+                            } minimumValueLabel: { Image(systemName: "speaker.wave.1") } maximumValueLabel: { Image(systemName: "speaker.wave.3") }
+                            Text("Spotify und Apple Music werden sanft leiser und danach wieder lauter. Stellst du die Lautstärke in der Zeit selbst um, bleibt deine Einstellung.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    #endif
+                    #if os(macOS)
+                    Toggle("Mit Bluetooth-Kopfhörern über das Mac-Mikrofon zuhören", isOn: $builtInMicWithBluetooth)
+                    Text("Verhindert, dass AirPods & Co. in den Headset-Modus wechseln – Musik bleibt in voller Lautstärke und Qualität.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    #endif
                     NavigationLink("Aussprache von Namen und Wörtern") { PronunciationView() }
                     if SpeechOutput.onlyBasicVoices(for: language) && !SpeechOutput.useThorsten(for: language) {
                         Label("Nur einfache Stimmen installiert – lade eine bessere (kostenlos), siehe unten.",
@@ -402,7 +463,7 @@ struct SettingsView: View {
     private func testVoice() {
         Task { await SpeechOutput.shared.speak(language.hasPrefix("en")
             ? "Hi, I'm OSKAR. Ready when you are."
-            : "Hallo, ich bin OSKAR. Bereit, wenn du es bist.") }
+            : "Hallo, ich bin OSKAR. [freude] Schön, dass du da bist! [neutral] So klinge ich in diesem Tempo – sag Bescheid, wenn ich schneller oder ruhiger sprechen soll.") }
     }
 
     #if os(macOS)

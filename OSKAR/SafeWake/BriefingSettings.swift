@@ -2,7 +2,7 @@ import Foundation
 
 /// Was ins Morning Briefing kommt. Standard: alles an (so wie bisher).
 enum BriefingPart: String, CaseIterable, Identifiable {
-    case events, travel, weather, reminders, occasion, outro
+    case events, travel, weather, reminders, news, occasion, outro
     var id: String { rawValue }
 
     var title: String {
@@ -11,6 +11,7 @@ enum BriefingPart: String, CaseIterable, Identifiable {
         case .travel: "Wann du losmusst"
         case .weather: "Wetter und Kleidungstipp"
         case .reminders: "Erinnerungen von heute"
+        case .news: "Nachrichten"
         case .occasion: "Besondere Anlässe"
         case .outro: "Motivierender Abschluss"
         }
@@ -21,6 +22,7 @@ enum BriefingPart: String, CaseIterable, Identifiable {
         case .travel: "„Mach dich in etwa … Minuten auf den Weg“ – braucht Termine mit Ort"
         case .weather: "Temperatur, Regen und was du anziehen solltest"
         case .reminders: "Nur Erinnerungen, die für heute geplant sind"
+        case .news: "Die wichtigsten Schlagzeilen (tagesschau.de bzw. BBC)"
         case .occasion: "Geburtstag, Feiertage, Advent …"
         case .outro: "Ein kurzer Satz zum Start in den Tag"
         }
@@ -31,8 +33,21 @@ enum BriefingPart: String, CaseIterable, Identifiable {
         case .travel: "car"
         case .weather: "cloud.sun"
         case .reminders: "checklist"
+        case .news: "newspaper"
         case .occasion: "gift"
         case .outro: "sparkles"
+        }
+    }
+}
+
+/// Form des Morning Briefings.
+enum BriefingFormat: String, CaseIterable, Identifiable {
+    case classic, radio
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .classic: "Kurzes Briefing"
+        case .radio: "Radio-Stil"
         }
     }
 }
@@ -52,7 +67,11 @@ enum BriefingMusic: String, CaseIterable, Identifiable {
 
 extension Prefs {
     static func briefingIncludes(_ p: BriefingPart) -> Bool {
-        UserDefaults.standard.object(forKey: "brief.\(p.rawValue)") as? Bool ?? true
+        // Nachrichten standardmäßig nur in der Radioshow
+        UserDefaults.standard.object(forKey: "brief.\(p.rawValue)") as? Bool ?? (p != .news || briefingFormat == .radio)
+    }
+    static var briefingFormat: BriefingFormat {
+        UserDefaults.standard.string(forKey: "brief.format").flatMap(BriefingFormat.init) ?? .classic
     }
     static var briefingMusic: BriefingMusic {
         UserDefaults.standard.string(forKey: "brief.music").flatMap(BriefingMusic.init) ?? .auto

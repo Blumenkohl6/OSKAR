@@ -54,6 +54,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         current = EmotionText(MarkdownText.speakable(raw)) // keine Rauten/Sternchen/Trennlinien vorlesen
         let text = current.plain
         guard !text.isEmpty else { return }
+        #if os(macOS)
+        // Musik leiser, solange OSKAR spricht (iOS macht das über duckOthers selbst)
+        MusicDucker.shared.duck()
+        defer { MusicDucker.shared.release() }
+        #endif
         if let first = current.emotion(at: 0) { SwarmSignal.shared.feel(first, hold: 600) }
         #if os(iOS)
         // duckOthers: Musik wird beim Sprechen nur leiser, nicht pausiert. Kein .spokenAudio – das
@@ -72,13 +77,14 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         utteranceOffsets = [:]
         var utterances: [AVSpeechUtterance] = []
         for c in chunks {
-            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(c.text, german: lang.hasPrefix("de")))
+            let spoken = lang.hasPrefix("de") ? Anglicisms.apply(c.text) : c.text   // englische Begriffe englisch aussprechen
+            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(spoken, german: lang.hasPrefix("de")))
             u.voice = voice
             let v = (c.emotion ?? .neutral).voice
-            // Apple-Stimmen reagieren schwächer auf die Tonhöhe → etwas verstärken.
-            u.pitchMultiplier = 0.95 * pow(2, v.pitchCents * 1.5 / 1200)
-            u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02 * v.rate
-            u.postUtteranceDelay = 0.05
+            // Dezente Stimmlage je Emotion, Tempo vom eingestellten Grundtempo aus – ohne Pause zwischen den Abschnitten.
+            u.pitchMultiplier = Float(pow(2, Double(v.pitchCents) / 1200))
+            u.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * Self.appleRate(v.rate))
+            u.postUtteranceDelay = 0
             utteranceOffsets[ObjectIdentifier(u)] = c.offset
             utterances.append(u)
         }
@@ -96,51 +102,89 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             thorstenToken = UUID()
             player.stop()
         }
+        queuedBuffers = []
+        pulseTask?.cancel()
         finish()
     }
 
     // MARK: Thorsten
 
-    /// Satzweise: Satz 1 erzeugen und abspielen, währenddessen Satz 2 berechnen usw.
+    /// Tempo der Apple-Stimme: Grundtempo aus den Einstellungen, Emotion nur leicht darauf.
+    static func appleRate(_ emotionRate: Float) -> Float {
+        let base = Float(Prefs.speechRate)
+        // Apple-Rate wirkt nicht linear – Abweichungen etwas dämpfen
+        return 1 + (base * (1 + (emotionRate - 1) * 0.6) - 1) * 0.55
+    }
+
+    /// Tempo für Thorsten: Grundtempo × leichte Emotions-Variation (direkt im Modell – klingt natürlich,
+    /// im Gegensatz zu nachträglichem Zeitstrecken).
+    static func thorstenSpeed(_ e: Emotion?) -> Float {
+        // Stimmung nur als leichte Tempo-Abweichung direkt im Modell – keine Nachbearbeitung, die das Audio verfärbt.
+        1.03 * Float(Prefs.speechRate) * (e ?? .neutral).thorstenStyle.speed
+    }
+
+    /// Lückenlos: Abschnitte werden im Voraus erzeugt und direkt hintereinander in den Player gelegt,
+    /// statt jeden erst nach dem Ende des vorigen zu starten.
     private func speakThorsten(_ text: String) async {
         let token = UUID()
         thorstenToken = token
         thorstenActive = true
         SwarmSignal.shared.mode = .speaking
-        let parts = Self.sentences(text)
-        var pending: Task<AVAudioPCMBuffer?, Never>? = parts.first.map { p in
-            Task { await ThorstenVoice.shared.synthesize(p.text) }
+        let parts = Self.speechChunks(current)
+        func render(_ i: Int) -> Task<AVAudioPCMBuffer?, Never> {
+            let p = parts[i]
+            let spoken = Anglicisms.apply(p.text)   // englische Begriffe englisch aussprechen
+            let style = (p.emotion ?? .neutral).thorstenStyle.style
+            return Task { await ThorstenVoice.shared.synthesize(spoken, speed: Self.thorstenSpeed(p.emotion), style: style) }
         }
+        var pending: Task<AVAudioPCMBuffer?, Never>? = parts.isEmpty ? nil : render(0)
         var index = 0
+        var scheduled = 0
+        var played = 0
         var spokeAnything = false
+        var waiter: CheckedContinuation<Void, Never>?
+        var finishedSynth = false
+
         while let task = pending, thorstenToken == token {
             let t0 = Date()
             let buf = await task.value
-            #if DEBUG
-            SpotifyService.log("Thorsten Satz \(index + 1)/\(parts.count): \(buf.map { String(format: "%.1f s Audio", Double($0.frameLength) / $0.format.sampleRate) } ?? "nichts"), gewartet \(String(format: "%.2f", Date().timeIntervalSince(t0))) s")
-            #endif
             guard thorstenToken == token else { break }
             let next = index + 1
-            pending = next < parts.count ? Task { [t = parts[next].text] in await ThorstenVoice.shared.synthesize(t) } : nil
+            pending = next < parts.count ? render(next) : nil   // nächsten schon berechnen, während dieser läuft
+            #if DEBUG
+            SpotifyService.log("Thorsten Teil \(index + 1)/\(parts.count): \(buf.map { String(format: "%.1f s", Double($0.frameLength) / $0.format.sampleRate) } ?? "nichts"), gewartet \(String(format: "%.2f", Date().timeIntervalSince(t0))) s, Puffer in Warteschlange: \(scheduled - played)")
+            #endif
             if let buf {
-                reached(parts[index].offset)
-                applyVoice(current.emotion(at: parts[index].offset))
-                let playStart = Date()
-                await play(buf, token: token)
-                #if DEBUG
-                SpotifyService.log("Thorsten gespielt: \(String(format: "%.1f", Date().timeIntervalSince(playStart))) s von \(String(format: "%.1f", Double(buf.frameLength) / buf.format.sampleRate)) s")
-                #endif
+                let part = parts[index]
+                // Player gerade leer → Abschnitt beginnt sofort, sonst wartet er hinter dem laufenden
+                if scheduled == played { begin(part, buf) } else { queuedBuffers.append((part, buf)) }
+                scheduled += 1
                 spokeAnything = true
+                schedule(buf) { [weak self] in
+                    guard let self, self.thorstenToken == token else { return }
+                    played += 1
+                    // Der nächste Abschnitt klingt jetzt → Stimmlage/Schwarm umstellen
+                    if !self.queuedBuffers.isEmpty {
+                        let q = self.queuedBuffers.removeFirst()
+                        self.begin(q.part, q.buf)
+                    }
+                    if played == scheduled, finishedSynth { waiter?.resume(); waiter = nil }
+                }
             }
             index = next
+        }
+        finishedSynth = true
+        // Auf das Ende der Wiedergabe warten
+        if thorstenToken == token, played < scheduled {
+            await withCheckedContinuation { c in waiter = c }
         }
         guard thorstenToken == token else { return } // gestoppt – stop() hat aufgeräumt
         if !spokeAnything {
             // Modell fehlt oder lieferte nichts → Apple-Stimme als Rückfall
             thorstenActive = false
-            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(text))
+            let u = AVSpeechUtterance(attributedString: Pronunciation.prepareAttributed(Anglicisms.apply(text)))
             u.voice = Self.appleVoice(for: "de-DE")
-            u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02
+            u.rate = AVSpeechUtteranceDefaultSpeechRate * Self.appleRate(1)
             await withCheckedContinuation { cont in
                 continuation = cont
                 synth.speak(u)
@@ -150,7 +194,38 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         finish()
     }
 
-    private func play(_ buf: AVAudioPCMBuffer, token: UUID) async {
+    /// Puffer, die nach dem gerade laufenden noch im Player liegen (für Stimmlage/Schwarm beim Übergang).
+    private var queuedBuffers: [(part: (offset: Int, emotion: Emotion?, text: String), buf: AVAudioPCMBuffer)] = []
+    private var pulseTask: Task<Void, Never>?
+
+    /// Ein Abschnitt fängt an zu klingen: Emotion an den Schwarm, Stimmlage einstellen, im Takt pulsieren.
+    private func begin(_ part: (offset: Int, emotion: Emotion?, text: String), _ buf: AVAudioPCMBuffer) {
+        reached(part.offset)
+        applyVoice(part.emotion)
+        // Stimmungswechsel mitten im Abschnitt: Schwarm zeitlich passend nachziehen (Position im Text ≈ Position im Audio).
+        let length = max(1, (part.text as NSString).length)
+        let seconds = Double(buf.frameLength) / buf.format.sampleRate
+        for m in current.marks where m.offset > part.offset && m.offset < part.offset + length {
+            let delay = seconds * Double(m.offset - part.offset) / Double(length)
+            let emotion = m.emotion
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.thorstenActive else { return }
+                SwarmSignal.shared.feel(emotion, hold: 600)
+            }
+        }
+        pulseTask?.cancel()
+        let env = ThorstenVoice.envelope(buf)
+        pulseTask = Task { @MainActor in
+            for v in env {
+                if Task.isCancelled { break }
+                if v > 0.2 { SwarmSignal.shared.pulse(0.3 + 0.6 * v) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func schedule(_ buf: AVAudioPCMBuffer, done: @escaping @MainActor () -> Void) {
         if engineFormat != buf.format {
             engine.stop()
             engine.disconnectNodeOutput(player)
@@ -160,30 +235,41 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             engineFormat = buf.format
         }
         if !engine.isRunning {
-            do { try engine.start() } catch { SpotifyService.log("Thorsten-Audio: \(error.localizedDescription)"); return }
+            do { try engine.start() } catch { SpotifyService.log("Thorsten-Audio: \(error.localizedDescription)"); done(); return }
         }
-        // Schwarm im Rhythmus der Stimme pulsieren lassen
-        let env = ThorstenVoice.envelope(buf)
-        let pulses = Task { @MainActor in
-            for v in env {
-                if Task.isCancelled { break }
-                if v > 0.2 { SwarmSignal.shared.pulse(0.3 + 0.6 * v) }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+        player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { _ in
+            Task { @MainActor in done() }
         }
         if !player.isPlaying { player.play() }
-        await player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack)
-        pulses.cancel()
-        _ = token
     }
 
-    /// Thorsten: Tonhöhe und Tempo für den nächsten Satz einstellen.
+    /// Thorsten klingt unbearbeitet am natürlichsten – Tonhöhen-Verschiebung erzeugt hörbare Artefakte.
+    /// Die Stimmung steckt im Tempo, mit dem der Abschnitt erzeugt wurde.
     private func applyVoice(_ e: Emotion?) {
-        let v = (e ?? .neutral).voice
-        pitch.pitch = v.pitchCents
-        pitch.rate = v.rate
-        // Neutral: Effekt umgehen, damit die Stimme unverändert klar bleibt.
-        pitch.bypass = v.pitchCents == 0 && v.rate == 1
+        pitch.pitch = 0
+        pitch.rate = 1
+        pitch.bypass = true
+    }
+
+    /// Sprechabschnitte: der erste kurz (OSKAR fängt sofort an), danach längere zusammenhängende Stücke
+    /// gleicher Emotion – weniger Übergänge, natürlichere Satzmelodie.
+    static func speechChunks(_ t: EmotionText) -> [(offset: Int, emotion: Emotion?, text: String)] {
+        var out: [(offset: Int, emotion: Emotion?, text: String)] = []
+        // Erst an Stimmungswechseln trennen, dann in Sätze – so behält auch „Super!“ seine eigene Stimmung.
+        let pieces = emotionChunks(t).flatMap { c in sentences(c.text).map { (offset: c.offset + $0.offset, emotion: c.emotion, text: $0.text) } }
+        for s in pieces {
+            let e = s.emotion
+            let limit = out.count <= 1 ? 140 : 320
+            // Ohne Sprechstile entscheidet die Stimmung nicht über Abschnittsgrenzen – weniger Brüche in der Satzmelodie.
+            let sameVoice = !ThorstenVoice.hasStyles || out.last?.emotion == e
+            if out.count >= 1, let last = out.last, sameVoice, last.text.count + s.text.count < limit,
+               out.count > 1 || last.text.count < 40 {
+                out[out.count - 1].text += " " + s.text
+            } else {
+                out.append((s.offset, e, s.text))
+            }
+        }
+        return out
     }
 
     /// Text in Abschnitte gleicher Emotion zerlegen (Positionen in UTF-16, wie die Markierungen).

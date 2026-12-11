@@ -58,12 +58,29 @@ enum Emotion: String, CaseIterable, Sendable {
         }
     }
 
+    /// Thorsten (emotionales Modell): Sprechstil und leichte Tempo-Abweichung je Stimmung.
+    /// Wut, Ekel und „betrunken“ nutzt OSKAR bewusst nicht; Flüstern klingt nur bei Zuneigung passend.
+    var thorstenStyle: (style: ThorstenVoice.Style, speed: Float) {
+        switch self {
+        case .neutral: (.neutral, 1.0)
+        case .freude: (.amused, 1.0)
+        case .begeistert: (.amused, 1.06)
+        case .ueberrascht: (.surprised, 1.0)
+        case .neugierig: (.surprised, 0.98)
+        case .zuneigung: (.amused, 0.95)
+        case .ruhe: (.neutral, 0.93)
+        case .besorgt: (.neutral, 0.95)
+        case .traurig: (.sleepy, 0.95)
+        }
+    }
+
     /// Antwort-Marker für „Aktion erledigt, nichts sagen“.
     static let silentMarker = "[still]"
     static let silentHint = """
-    Reine Aktionen: Fordert der Nutzer nur eine Aktion (z. B. „spiele …“, „öffne …“, „erinnere mich …“, „trag ein …“) \
-    und hat sie geklappt, kommentiere sie nicht – antworte dann ausschließlich mit [still]. \
-    Nur bei Fehlern, Rückfragen oder wenn der Nutzer etwas wissen will, antwortest du normal.
+    Bestätigung: Hast du eine Aktion ausgeführt (z. B. „spiele …“, „öffne …“, „erinnere mich …“, „trag ein …“), \
+    bestätige sie in EINEM sehr knappen Satz von höchstens etwa sechs Wörtern, der sagt, was du getan hast – \
+    z. B. „Erinnerung für morgen elf Uhr gesetzt.“ oder „Läuft.“. Kein Kommentar, keine Zusatzfrage, keine Wiederholung der Bitte. \
+    Nur bei Fehlern, Rückfragen oder wenn der Nutzer etwas wissen will, antwortest du ausführlicher.
     """
 
     /// Kurze Anleitung für die System-Prompts.

@@ -66,6 +66,44 @@ public struct MouthFrame: Codable, Equatable, Sendable {
 /// Eine lautlos gesprochene Äußerung: Folge von Mundformen relativ zur Ruhelage.
 public struct Utterance: Codable, Equatable, Sendable {
     public var frames: [MouthFrame]
-    public init(frames: [MouthFrame]) { self.frames = frames }
+    /// Was das Lippenlese-Netz im Mundbild sieht (ein Vektor pro Bild) – deutlich trennschärfer als die Mundformen.
+    /// Fehlt bei älteren Aufnahmen und ohne eingebautes Modell.
+    public var visual: VisualTrack?
+    public init(frames: [MouthFrame], visual: VisualTrack? = nil) { self.frames = frames; self.visual = visual }
     public var duration: Double { Double(frames.count) / 30 }
+}
+
+/// Merkmalsfolge aus dem Encoder des Lippenlese-Modells: `count` Vektoren mit je `dim` Werten,
+/// auf Länge 1 normiert (Vergleich per Kosinus), platzsparend als Float16 gespeichert.
+public struct VisualTrack: Codable, Equatable, Sendable {
+    public var count: Int
+    public var dim: Int
+    public var data: Data
+
+    public init(vectors: [Float], count: Int, dim: Int) {
+        self.count = count
+        self.dim = dim
+        var out = [Float16](repeating: 0, count: count * dim)
+        for i in 0..<count {
+            var n: Float = 0
+            for k in 0..<dim { n += vectors[i * dim + k] * vectors[i * dim + k] }
+            let inv = n > 0 ? 1 / n.squareRoot() : 0
+            for k in 0..<dim { out[i * dim + k] = Float16(vectors[i * dim + k] * inv) }
+        }
+        data = out.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// Alle Werte als Float (Zeile für Zeile).
+    public var vectors: [Float] {
+        data.withUnsafeBytes { raw in raw.bindMemory(to: Float16.self).map { Float($0) } }
+    }
+
+    /// Teilstück (Bilder `range`).
+    func slice(_ range: Range<Int>) -> VisualTrack {
+        let r = range.clamped(to: 0..<count)
+        var t = self
+        t.count = r.count
+        t.data = data.subdata(in: (r.lowerBound * dim * 2)..<(r.upperBound * dim * 2))
+        return t
+    }
 }

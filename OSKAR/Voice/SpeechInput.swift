@@ -1,7 +1,8 @@
 import AVFoundation
 import Speech
 
-/// Spracherkennung (Apple Speech, bevorzugt on-device) mit automatischem Ende nach einer Sprechpause.
+/// Spracherkennung mit automatischem Ende nach einer Sprechpause. Ab macOS/iOS 26 über SpeechAnalyzer
+/// (lokal, genauer), sonst über SFSpeechRecognizer (bevorzugt on-device).
 @MainActor
 final class SpeechInput {
     static let shared = SpeechInput()
@@ -12,6 +13,9 @@ final class SpeechInput {
     private var silenceTimer: Task<Void, Never>?
     private var continuation: CheckedContinuation<String, Error>?
     private var transcript = ""
+    // SpeechAnalyzer-Sitzung (als Closures, weil gespeicherte Properties keine @available-Typen haben dürfen)
+    private var analyzerFinish: (() async -> String)?
+    private var analyzerCancel: (() -> Void)?
     var onPartial: ((String) -> Void)?
 
     // Selbstregelnde Pegel-Anzeige: Grundrauschen und Spitzen werden mitgeführt, damit der Schwarm
@@ -37,10 +41,22 @@ final class SpeechInput {
         guard await Self.requestPermissions() else {
             throw NSError(domain: "OSKAR", code: 10, userInfo: [NSLocalizedDescriptionKey: "Mikrofon- oder Spracherkennungszugriff fehlt."])
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
-            throw NSError(domain: "OSKAR", code: 11, userInfo: [NSLocalizedDescriptionKey: "Spracherkennung für \(language) nicht verfügbar."])
-        }
         cancel()
+        let analyzer: AnyObject?
+        if #available(macOS 26.0, iOS 26.0, *) {
+            analyzer = await AnalyzerSession.make(language: language)
+        } else {
+            analyzer = nil
+        }
+        let recognizer: SFSpeechRecognizer?
+        if analyzer == nil {
+            guard let r = SFSpeechRecognizer(locale: Locale(identifier: language)), r.isAvailable else {
+                throw NSError(domain: "OSKAR", code: 11, userInfo: [NSLocalizedDescriptionKey: "Spracherkennung für \(language) nicht verfügbar."])
+            }
+            recognizer = r
+        } else {
+            recognizer = nil
+        }
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         // duckOthers: laufende Musik wird beim Zuhören nur leiser (bessere Erkennung), nie pausiert.
@@ -50,24 +66,23 @@ final class SpeechInput {
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         #endif
 
+        transcript = ""
+        noiseFloor = -60; peak = -35; levelLog = 0
+
+        if #available(macOS 26.0, iOS 26.0, *), let session = analyzer as? AnalyzerSession {
+            return try await listen(with: session, silence: silence)
+        }
+        guard let recognizer else { throw CancellationError() }
+        #if DEBUG
+        print("[OSKAR.Sprache] SFSpeechRecognizer aktiv"); fflush(stdout)
+        #endif
+
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         request = req
-        transcript = ""
 
-        noiseFloor = -60; peak = -35; levelLog = 0
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            req.append(buffer)
-            let db = Self.decibels(buffer)
-            Task { @MainActor in self.feedLevel(db) }
-        }
-        engine.prepare()
-        try engine.start()
-        SwarmSignal.shared.mode = .listening
+        try startEngine { buffer in req.append(buffer) }
 
         return try await withCheckedThrowingContinuation { cont in
             continuation = cont
@@ -89,11 +104,73 @@ final class SpeechInput {
         }
     }
 
+    @available(macOS 26.0, iOS 26.0, *)
+    private func listen(with session: AnalyzerSession, silence: Double) async throws -> String {
+        session.onText = { [weak self] text in
+            guard let self, self.continuation != nil else { return }
+            self.transcript = text
+            self.onPartial?(text)
+            self.armSilenceTimer(silence)
+        }
+        session.onError = { [weak self] error in
+            #if DEBUG
+            print("[OSKAR.Sprache] SpeechAnalyzer-Fehler: \(error)")
+            #endif
+            self?.complete(self?.transcript.isEmpty == false ? nil : error)
+        }
+        analyzerFinish = { await session.finish() }
+        analyzerCancel = { session.cancel() }
+        // Mikrofon zuerst starten: Puffer landen im Stream, bis der Analyzer sie abholt.
+        // `start` darf nicht vorher abgewartet werden – es kann auf die erste Eingabe warten.
+        let feeder = session.feeder
+        do {
+            try startEngine { buffer in feeder.append(buffer) }
+        } catch {
+            analyzerFinish = nil
+            analyzerCancel = nil
+            session.cancel()
+            teardown()
+            throw error
+        }
+        #if DEBUG
+        print("[OSKAR.Sprache] SpeechAnalyzer aktiv"); fflush(stdout)
+        #endif
+        return try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            armSilenceTimer(8)
+            session.start()
+        }
+    }
+
+    private func startEngine(_ sink: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        let input = engine.inputNode
+        #if os(macOS)
+        // Bei Bluetooth-Kopfhörern über das Mac-Mikrofon zuhören – sonst rutschen sie in den dumpfen Headset-Modus.
+        // Nach dem Umstellen kennt nur inputFormat das aktuelle Gerät, outputFormat zeigt evtl. noch das vorige.
+        MicChoice.apply(to: input.audioUnit)
+        let format = input.inputFormat(forBus: 0)
+        #else
+        let format = input.outputFormat(forBus: 0)
+        #endif
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            sink(buffer)
+            let db = Self.decibels(buffer)
+            Task { @MainActor in self.feedLevel(db) }
+        }
+        engine.prepare()
+        try engine.start()
+        SwarmSignal.shared.mode = .listening
+    }
+
     func stop() { complete(nil) }
 
     func cancel() {
         silenceTimer?.cancel()
         task?.cancel()
+        analyzerCancel?()
+        analyzerCancel = nil
+        analyzerFinish = nil
         teardown()
         continuation?.resume(throwing: CancellationError())
         continuation = nil
@@ -114,8 +191,18 @@ final class SpeechInput {
         silenceTimer?.cancel()
         request?.endAudio()
         task?.finish()
+        let finish = analyzerFinish
+        analyzerFinish = nil
+        analyzerCancel = nil
         teardown()
-        if let error { cont.resume(throwing: error) } else { cont.resume(returning: transcript) }
+        if let error { cont.resume(throwing: error); return }
+        guard let finish else { cont.resume(returning: transcript); return }
+        // Analyzer: Mikrofon ist schon aus, jetzt noch das endgültige Ergebnis abholen (max. ~2 s).
+        let soFar = transcript
+        Task { @MainActor in
+            let final = await finish()
+            cont.resume(returning: final.isEmpty ? soFar : final)
+        }
     }
 
     private func teardown() {

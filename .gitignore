@@ -6,6 +6,8 @@ xcuserdata/
 Vendor/
 # Lippenlese-Modelle (groß, erzeugt mit Tools/avsr/convert.py)
 OSKAR/Resources/LipReading/
+# Gesichtserkennung SFace (erzeugt mit Tools/faceid/convert.py)
+OSKAR/Resources/FaceID/
 
 # Werkzeuge
 .build/
@@ -13,3 +15,7 @@ OSKAR/Resources/LipReading/
 __pycache__/
 .venv*/
 *.pyc
+
+# Kokoro-Umwandlung (groß, wird erzeugt)
+Tools/kokoro/model/
+Tools/kokoro/.venv/
